@@ -9,6 +9,7 @@ facts documented by the community (dwarf_python_api, dwarflab-sdk); no code from
 """
 
 import json
+import os
 import socket
 import struct
 import threading
@@ -91,11 +92,58 @@ C = {
 # where each reply keeps its result code (default: field 1)
 CODE_FIELD = {16405: 7, 16102: 2, 16100: 3, 16108: 2, 16101: 2}
 
+STEP_TEXT = {"set_time": "setting the clock", "set_tz": "setting the time zone", "set_location": "setting the location",
+             "get_state": "reading its status", "switch_mode": "switching to astro mode",
+             "enter_camera": "starting the camera", "switch_tech": "selecting deep-sky mode",
+             "preview_quality": "setting preview quality", "calibrate": "calibrating", "goto_dso": "GoTo",
+             "goto_solar": "GoTo", "start_capture": "starting the shoot", "sched_get_all": "reading schedules",
+             "sched_sync": "sending the schedule", "sched_delete": "deleting the schedule"}
+
 ASTRO_STATE = {0: "idle", 1: "running", 2: "stopping", 3: "stopped", 4: "plate solving"}
 
 
 class ControlError(Exception):
     pass
+
+
+def log_path():
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    folder = os.path.join(base, "DWARF Live Viewer")
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, "control_log.txt")
+
+
+CMD_NAMES = {v[1]: k for k, v in C.items()}
+CMD_NAMES.update({15201: "notify battery", 15202: "notify charging", 15203: "notify storage",
+                  15208: "notify capture state", 15209: "notify progress", 15210: "notify calibration",
+                  15211: "notify goto", 15212: "notify tracking", 15243: "notify temperature"})
+
+
+class Log:
+    """Plain-text log of every message to/from the telescope (for troubleshooting)."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        try:
+            self.f = open(log_path(), "w", encoding="utf-8")
+        except OSError:
+            self.f = None
+
+    def write(self, text):
+        if not self.f:
+            return
+        with self.lock:
+            try:
+                self.f.write(f"{datetime.now().strftime('%H:%M:%S.%f')[:-3]}  {text}\n")
+                self.f.flush()
+            except OSError:
+                pass
+
+    def close(self):
+        if self.f:
+            try:
+                self.f.close()
+            except OSError:
+                pass
 
 
 class ControlSession:
@@ -113,14 +161,19 @@ class ControlSession:
         self.state = {}                # live status (same keys as dwarf_status) + goto/calib/capture
         self._threads = []
         self._closed_code = None
+        self.log = Log()
+        self.log.write(f"Deep Sky Dwarf control log - telescope {ip}")
 
     # ---------- connection
 
     def open(self, timeout=6.0):
+        self.log.write(f"connecting to ws://{self.ip}:{CONTROL_PORT}")
         try:
             self.ws = _WebSocket(self.ip, CONTROL_PORT, timeout=timeout)
-        except OSError:
+        except OSError as e:
+            self.log.write(f"connect failed: {e!r}")
             raise ControlError("Couldn't reach the telescope. Check that it's on and on the same Wi-Fi.")
+        self.log.write("connected (websocket open)")
         self.ws.sock.settimeout(None)
         self.alive = True
         for target in (self._reader, self._keepalive):
@@ -128,8 +181,9 @@ class ControlSession:
             t.start()
             self._threads.append(t)
         # the telescope closes the socket at once (code 4409) if another controller is connected
-        time.sleep(0.6)
+        time.sleep(1.2)
         if getattr(self, "_closed_code", None) == 4409:
+            self.log.write("refused: DEVICE_OCCUPIED (4409)")
             raise TelescopeBusy("The DWARFLAB app (or another program) is controlling the telescope.\n"
                                 "Close it or disconnect it on your phone, then try again.")
         if not self.alive:
@@ -142,6 +196,7 @@ class ControlSession:
             except Exception:
                 pass
         self.alive = False
+        self.log.write("closing connection")
         if self.ws:
             self.ws.close()
             try:
@@ -164,8 +219,10 @@ class ControlSession:
             if not self.alive:
                 raise ControlError("Not connected to the telescope.")
             self.ws.send_binary(packet(module, cmd, data))
+        if cmd not in (14006,):
+            self.log.write(f">> {name} (module {module}, cmd {cmd}, {len(data)} bytes)")
 
-    def request(self, name, data=b"", timeout=10.0):
+    def request(self, name, data=b"", timeout=30.0):
         """Send a command and wait for its reply. Returns (code, reply_bytes)."""
         module, cmd = C[name]
         ev = threading.Event()
@@ -175,7 +232,8 @@ class ControlSession:
         try:
             self.send_nowait(name, data)
             if not ev.wait(timeout):
-                raise ControlError("The telescope didn't answer in time.")
+                self.log.write(f"!! no reply to {name} after {timeout:.0f} s")
+                raise ControlError(f"The telescope didn't answer in time ({STEP_TEXT.get(name, name)}).")
             if slot[1] is None:
                 raise ControlError("Lost the connection to the telescope.")
             return slot[1]
@@ -184,7 +242,7 @@ class ControlSession:
                 if self._waiters.get(cmd) is slot:
                     del self._waiters[cmd]
 
-    def ok(self, name, data=b"", timeout=10.0, what="That"):
+    def ok(self, name, data=b"", timeout=30.0, what="That"):
         code, reply = self.request(name, data, timeout)
         if code != 0:
             raise ControlError(f"{what} didn't work: {dwarf_errors.describe(code)}.")
@@ -202,8 +260,10 @@ class ControlSession:
                     continue
         except _Closed as c:
             self._closed_code = c.code
-        except Exception:
-            pass
+            self.log.write(f"telescope closed the connection: code {c.code} {c.reason}")
+        except Exception as e:
+            if self.alive:
+                self.log.write(f"connection error: {e!r}")
         was_alive = self.alive
         self.alive = False
         with self._wlock:
@@ -228,6 +288,9 @@ class ControlSession:
 
     def _dispatch(self, pkt):
         cmd, data = pkt["cmd"], pkt["data"]
+        if True:
+            self.log.write(f"<< {CMD_NAMES.get(cmd, cmd)} (cmd {cmd}, type {pkt['type']}, device {pkt.get('device_id')}, "
+                           f"{len(data)} bytes)")
         if pkt.get("device_id") in (1, 2, 3, 4, 5) and self.device_id is None:
             self.device_id = pkt["device_id"]
         f = _parse(data) if data else {}
@@ -276,12 +339,14 @@ class ControlSession:
             if _str(f, 2):
                 self.state["tracking_target"] = _str(f, 2)
             changed = "tracking"
-        # wake whoever waits for this reply (replies are type 1)
-        if pkt["type"] == 1:
+        # wake whoever waits for this reply. Matched by command number like the official app does;
+        # the telescope labels replies type 1 or 3 depending on the command.
+        if pkt["type"] != 0:
             with self._wlock:
                 slot = self._waiters.get(cmd)
             if slot:
                 code = _int(f, CODE_FIELD.get(cmd, 1), bits=32) if f else 0
+                self.log.write(f"   reply code {code} ({dwarf_errors.describe(code)})")
                 slot[1] = (code, data)
                 slot[0].set()
         if changed:
@@ -293,12 +358,24 @@ class ControlSession:
         """Sync clock, time zone and location, then read the state (identifies the model)."""
         now = time.time()
         offset_h = round((datetime.now() - datetime.utcnow()).total_seconds() / 3600 * 4) / 4
-        self.request("set_time", f_int(1, int(now)) + f_double(2, offset_h))
+        steps = [("set_time", f_int(1, int(now)) + f_double(2, offset_h))]
         if tz_name:
-            self.request("set_tz", f_str(1, tz_name))
+            steps.append(("set_tz", f_str(1, tz_name)))
         if lat is not None and lon is not None:
-            self.request("set_location", f_double(1, lat) + f_double(2, lon) + f_double(3, 0.0))
-        self.request("get_state", timeout=8)
+            steps.append(("set_location", f_double(1, lat) + f_double(2, lon) + f_double(3, 0.0)))
+        steps.append(("get_state", b""))
+        answered = 0
+        for name, data in steps:
+            try:
+                self.request(name, data, timeout=12)
+                answered += 1
+            except ControlError as e:
+                if not self.alive:
+                    raise
+                self.log.write(f"   (continuing without {name}: {e})")
+        if answered == 0:
+            raise ControlError("The telescope accepted the connection but didn't answer any command.\n"
+                               "Close the DWARFLAB app on your phone completely, wait 10 seconds, and try again.")
 
     def enter_astro_mode(self):
         self.ok("switch_mode", f_int(1, 2), what="Switching to astro mode")

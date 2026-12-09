@@ -146,7 +146,7 @@ class ControlUI:
         return m
 
     def info(self, title, message, parent=None, kind="info"):
-        d = self.dialog(title, 520, 230, parent)
+        d = self.dialog(title, 560, 290, parent)
         color = {"info": C_TEXT, "error": C_BAD, "warn": C_WARN}[kind]
         self.lbl(d, title, 15, color, True).pack(pady=(20, 6))
         self.lbl(d, message, 11, C_TEXT, wraplength=470, justify="center").pack(padx=20, pady=4, expand=True)
@@ -289,11 +289,15 @@ class ControlUI:
     def _connect_control(self, ip, then=None):
         lat, lon, place, tz = self.location()
         self.set_panel_note("Connecting to the telescope...")
+        old_poller = self.poller
         if self.poller:
             self.poller.stop()
             self.poller = None
 
         def work():
+            if old_poller is not None:
+                old_poller.join(timeout=10)      # let its last short status read finish first
+            time.sleep(1.0)
             cs = dc.ControlSession(ip, on_event=lambda k, d: self.events.put(("control", (ip, k, d))))
             cs.open()
             try:
@@ -309,7 +313,9 @@ class ControlUI:
                 self.control = None
                 self.set_panel_note("")
                 title = "Telescope is busy" if isinstance(res, ds.TelescopeBusy) else "Couldn't take control"
-                self.info(title, self.err_text(res), kind="warn")
+                extra = "" if isinstance(res, ds.TelescopeBusy) else \
+                    f"\n\nA log of what happened was saved to:\n{dc.log_path()}"
+                self.info(title, self.err_text(res) + extra, kind="warn")
                 self.refresh_mode()
                 self.restart_poller()
                 return
