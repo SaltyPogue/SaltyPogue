@@ -395,6 +395,20 @@ class ControlUI:
             b, item = self.add_button(t, lambda t=t: self.show_tab(t), 10, padx=8, pady=3)
             P["tabs"][t] = (b, item)
         P["note"] = self.add_text("", 10, C_WARN, anchor="w")
+        tools = tk.Frame(cv, bg=C_PANEL)
+        self.btn(tools, "Calibrate", self.do_calibrate, size=9).pack(side="left")
+        self.btn(tools, "Auto Focus", self.do_autofocus, size=9).pack(side="left", padx=(5, 8))
+        self.lbl(tools, "Focus", 9, C_DIM, True).pack(side="left")
+        for sym, direction, tip in (("\u2212", 1, "near"), ("+", 0, "far")):
+            b = tk.Button(tools, text=sym, font=(FONT, 11, "bold"), bg=C_BTN, fg=C_TEXT, relief="flat", width=2,
+                          activebackground=C_BTN_HOVER, cursor="hand2")
+            b.bind("<ButtonPress-1>", lambda e, d=direction: self.focus_press(d))
+            b.bind("<ButtonRelease-1>", lambda e: self.focus_release())
+            b.pack(side="left", padx=2)
+        P["tools"] = tools
+        P["tools_item"] = cv.create_window(0, 0, window=tools, anchor="w", state="hidden")
+        self.items.append(P["tools_item"])
+        self.widgets.append(tools)
 
         # locked view (Watch Only)
         lock = tk.Frame(cv, bg=C_PANEL)
@@ -421,13 +435,17 @@ class ControlUI:
         cv.coords(P["mode_head"], x0 + 16, top + 22)
         cv.coords(P["watch_item"], x0 + 120, top + 22)
         cv.coords(P["full_item"], x0 + 240, top + 22)
+        full = self.in_control(P["ip"])
+        cv.coords(P["tools_item"], x0 + 12, top + 56)
+        cv.itemconfigure(P["tools_item"], state="normal" if full else "hidden")
+        shift = 38 if full else 0
         n = len(self.TABS)
         tw = (x1 - x0 - 24) / n
         for i, t in enumerate(self.TABS):
-            cv.coords(P["tabs"][t][1], x0 + 12 + tw * (i + 0.5), top + 60)
+            cv.coords(P["tabs"][t][1], x0 + 12 + tw * (i + 0.5), top + 60 + shift)
             P["tabs"][t][0].configure(width=max(int(tw / 10), 5))
-        cv.coords(P["note"], x0 + 16, top + 86)
-        ctop = top + 100
+        cv.coords(P["note"], x0 + 16, top + 86 + shift)
+        ctop = top + 100 + shift
         for item in P["win"].values():
             cv.coords(item, x0 + 2, ctop)
             cv.itemconfigure(item, width=x1 - x0 - 4, height=bottom - ctop - 28)
@@ -454,6 +472,7 @@ class ControlUI:
         self.set_button_kind(P["full"], "accent" if full else "normal")
         self.set_button_kind(P["watch"], "normal" if full else "accent")
         self.show_tab(P["tab"])
+        self.layout()
 
     def show_tab(self, tab):
         P = self._panel
@@ -570,7 +589,8 @@ class ControlUI:
         row = tk.Frame(f, bg=C_PANEL)
         row.pack(fill="x", **pad)
         self.btn(row, "Calibrate", self.do_calibrate, size=10).pack(side="left")
-        P["cal_status"] = self.lbl(row, "Level the scope, clear sky, then click.", 9, C_DIM, wraplength=190,
+        P["cal_status"] = self.lbl(row, "Level the scope, clear sky, then click (also at the top).", 9, C_DIM,
+                                   wraplength=190,
                                    justify="left")
         P["cal_status"].pack(side="left", padx=8)
         self.lbl(f, "2  Choose a target", 11, C_TEXT, True).pack(pady=(14, 2), **pad)
@@ -618,14 +638,62 @@ class ControlUI:
 
     def do_calibrate(self):
         P = self._panel
+        if not self.in_control(P["ip"]):
+            return
         P["cal_status"].configure(text="Starting calibration...", fg=C_TEXT)
+        self.set_panel_note("Calibrating... the telescope will move and take test shots.")
 
         def done(res):
             if isinstance(res, Exception):
                 P["cal_status"].configure(text=self.err_text(res), fg=C_BAD)
+                self.set_panel_note("Calibration failed: " + self.err_text(res)[:60])
             else:
                 P["cal_status"].configure(text="Calibrated. Ready for GoTo.", fg=C_GOOD)
+                self.set_panel_note("Calibrated. Ready for GoTo.")
         self.run_bg(self.control.calibrate, done)
+
+    def do_autofocus(self):
+        P = self._panel
+        if not self.in_control(P["ip"]):
+            return
+        self.set_panel_note("Autofocusing on stars... (point at a star field)")
+
+        def done(res):
+            self.set_panel_note(("Autofocus failed: " + self.err_text(res)[:60]) if isinstance(res, Exception)
+                                else "Focus set.")
+        self.run_bg(self.control.autofocus, done)
+
+    def focus_press(self, direction):
+        """Tap = one small step; hold = keep moving until released. direction 0 = far, 1 = near."""
+        if not self.in_control():
+            return
+        try:
+            self.control.focus_step(direction)
+        except Exception:
+            return
+        self._focus_cont = False
+        self._focus_job = self.root.after(450, lambda: self._focus_hold(direction))
+
+    def _focus_hold(self, direction):
+        self._focus_job = None
+        if self.in_control():
+            try:
+                self.control.focus_start(direction)
+                self._focus_cont = True
+            except Exception:
+                pass
+
+    def focus_release(self):
+        job = getattr(self, "_focus_job", None)
+        if job:
+            self.root.after_cancel(job)
+            self._focus_job = None
+        if getattr(self, "_focus_cont", False) and self.control:
+            self._focus_cont = False
+            try:
+                self.control.focus_stop()
+            except Exception:
+                pass
 
     def do_goto(self):
         P = self._panel

@@ -33,6 +33,8 @@ import socket
 import threading
 import time
 import urllib.request
+import webbrowser
+import math
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -50,6 +52,7 @@ from dwarf_control import ControlError as dc_errors
 
 APP_NAME = "Deep Sky Dwarf"
 APP_VERSION = "2.0"
+SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
 
@@ -278,6 +281,72 @@ class StatusPoller(threading.Thread):
             self._halt.wait(STATUS_INTERVAL * (2 if busy else 1))
 
 
+def _round_points(x0, y0, x1, y1, r):
+    return [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1, x0 + r, y1,
+            x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
+
+
+def _blend(c1, c2, t):
+    a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#" + "".join(f"{int(x + (y - x) * t):02x}" for x, y in zip(a, b))
+
+
+class RoundButton:
+    """Pill-shaped button drawn on the canvas. The active one pulses gently."""
+
+    def __init__(self, app, text, command, width=184, height=44, size=13):
+        self.app, self.cv, self.command = app, app.canvas, command
+        self.w, self.h, self.active, self.hover, self.enabled = width, height, False, False, True
+        self.tag = f"rb{next(_rb_ids)}"
+        self.glow = self.cv.create_polygon(0, 0, 0, 0, smooth=True, fill="", outline=C_ACCENT, width=6,
+                                           state="hidden", tags=(self.tag,))
+        self.shape = self.cv.create_polygon(0, 0, 0, 0, smooth=True, fill=C_BTN, outline="", tags=(self.tag,))
+        self.label = self.cv.create_text(0, 0, text=text, fill=C_TEXT, font=(FONT, size, "bold"), tags=(self.tag,))
+        self.cv.tag_bind(self.tag, "<Button-1>", lambda e: self.enabled and self.command())
+        self.cv.tag_bind(self.tag, "<Enter>", lambda e: self._hover(True))
+        self.cv.tag_bind(self.tag, "<Leave>", lambda e: self._hover(False))
+        app.items += [self.glow, self.shape, self.label]
+        app.round_buttons.append(self)
+
+    def place(self, cx, cy):
+        x0, y0, x1, y1 = cx - self.w / 2, cy - self.h / 2, cx + self.w / 2, cy + self.h / 2
+        r = self.h / 2
+        self.cv.coords(self.shape, *_round_points(x0, y0, x1, y1, r))
+        self.cv.coords(self.glow, *_round_points(x0 - 3, y0 - 3, x1 + 3, y1 + 3, r + 3))
+        self.cv.coords(self.label, cx, cy)
+
+    def _hover(self, on):
+        self.hover = on
+        self.cv.configure(cursor="hand2" if on and self.enabled else "")
+        self.redraw(0)
+
+    def set_text(self, text):
+        self.cv.itemconfigure(self.label, text=text)
+
+    def set_active(self, on):
+        self.active = bool(on)
+        self.cv.itemconfigure(self.glow, state="normal" if self.active else "hidden")
+        self.redraw(0)
+
+    def set_enabled(self, on):
+        self.enabled = bool(on)
+        self.cv.itemconfigure(self.label, fill=C_TEXT if on else "#6d7a96")
+
+    def redraw(self, phase):
+        if self.active:
+            t = (math.sin(phase) + 1) / 2                  # 0..1, about one beat per 1.6 s
+            self.cv.itemconfigure(self.shape, fill=_blend(C_ACCENT, C_ACCENT_HOVER, t))
+            self.cv.itemconfigure(self.glow, outline=_blend("#3a2a10", C_ACCENT_HOVER, t))
+            self.cv.itemconfigure(self.label, fill="#1a1205")
+        else:
+            self.cv.itemconfigure(self.shape, fill=C_BTN_HOVER if self.hover else C_BTN)
+            self.cv.itemconfigure(self.label, fill=C_TEXT if self.enabled else "#6d7a96")
+
+
+_rb_ids = __import__("itertools").count(1)
+
+
 # --------------------------------------------------------------------------- space background
 
 def make_space_background(w, h):
@@ -359,6 +428,20 @@ class App(ControlUI):
         self.bg_item = self.canvas.create_image(0, 0, anchor="nw")
         self.bg_photo = None
         self.footer_item = self.canvas.create_text(0, 0, text=COPYRIGHT, fill=C_DIM, font=(FONT, 9))
+        self.round_buttons = []
+        self._pulse_phase = 0.0
+        # SaltyPogue site icon, lower-left corner, opens the website
+        self.site_photo = None
+        try:
+            ic = Image.open(resource_path("deepsky_icon.png")).convert("RGBA")
+            ic.thumbnail((46, 46), Image.LANCZOS)
+            self.site_photo = ImageTk.PhotoImage(ic)
+        except Exception:
+            pass
+        self.site_item = self.canvas.create_image(0, 0, anchor="sw", image=self.site_photo, tags=("site_icon",))
+        self.canvas.tag_bind("site_icon", "<Button-1>", lambda e: webbrowser.open(SITE_URL))
+        self.canvas.tag_bind("site_icon", "<Enter>", lambda e: self.canvas.configure(cursor="hand2"))
+        self.canvas.tag_bind("site_icon", "<Leave>", lambda e: self.canvas.configure(cursor=""))
         try:
             self.logo_src = Image.open(resource_path("logo.png")).convert("RGBA")
         except Exception:
@@ -409,6 +492,17 @@ class App(ControlUI):
         self.start_scan()
         self._pump()
         root.after(500, self.maybe_welcome)
+        self._pulse()
+
+    def _pulse(self):
+        self._pulse_phase += 0.24
+        for b in self.round_buttons:
+            if b.active:
+                try:
+                    b.redraw(self._pulse_phase)
+                except tk.TclError:
+                    pass
+        self.root.after(60, self._pulse)
 
     def save(self):
         save_settings(self.settings)
@@ -434,6 +528,7 @@ class App(ControlUI):
         for w in self.widgets:
             w.destroy()
         self.items, self.widgets = [], []
+        self.round_buttons = []
         self.layout = lambda: None
         self.on_scan_done = None
         self.on_schedule_done = None
@@ -496,6 +591,8 @@ class App(ControlUI):
         w, h = self.size()
         self.canvas.coords(self.footer_item, w / 2, h - 12)
         self.canvas.tag_raise(self.footer_item)
+        self.canvas.coords(self.site_item, 12, h - 8)
+        self.canvas.tag_raise(self.site_item)
         self.layout()
         if self._bg_job:
             self.root.after_cancel(self._bg_job)
@@ -574,10 +671,10 @@ class App(ControlUI):
             "Before you start:  1) Put your DWARF on your home Wi-Fi (DWARFLAB app > Settings > STA mode).   "
             "2) Open the DWARFLAB app and tap LIVE.",
             11, C_DIM, width=760)
-        search_btn, search_item = self.add_button("Search Again", self._rescan, 13)
-        manual_btn, manual_item = self.add_button("Type in an Address", self.ask_address, 13)
-        help_btn, help_item = self.add_button("Help", self.show_help, 13)
-        set_btn, set_item = self.add_button("Settings", lambda: self.open_settings(), 13)
+        search_btn = RoundButton(self, "Search Again", self._rescan, 170)
+        manual_btn = RoundButton(self, "Type in an Address", self.ask_address, 210)
+        set_btn = RoundButton(self, "Settings", lambda: self.open_settings(), 130)
+        help_btn = RoundButton(self, "Help", self.show_help, 100)
 
         cards = []   # list of (button, item)
 
@@ -608,7 +705,7 @@ class App(ControlUI):
                     text="No telescopes found.\nMake sure the DWARF is on and connected to the same Wi-Fi as this "
                          "computer, then click Search Again.\nYou can also type in the address shown in the "
                          "DWARFLAB app.")
-            search_btn.configure(state="disabled" if self.scanning else "normal")
+            search_btn.set_enabled(not self.scanning)
             layout()
 
         def layout():
@@ -629,10 +726,10 @@ class App(ControlUI):
                 x = w / 2 + (col - (in_row - 1) / 2) * 260
                 y = h * 0.59 + row * 150
                 self.canvas.coords(item, x, y)
-            self.canvas.coords(search_item, w / 2 - 300, h - 112)
-            self.canvas.coords(manual_item, w / 2 - 60, h - 112)
-            self.canvas.coords(set_item, w / 2 + 140, h - 112)
-            self.canvas.coords(help_item, w / 2 + 265, h - 112)
+            search_btn.place(w / 2 - 290, h - 112)
+            manual_btn.place(w / 2 - 80, h - 112)
+            set_btn.place(w / 2 + 110, h - 112)
+            help_btn.place(w / 2 + 240, h - 112)
             self.canvas.coords(tip, w / 2, h - 62)
 
         self.layout = layout
@@ -756,11 +853,12 @@ class App(ControlUI):
         self.items.append(frame_box)
         message = self.add_text("", 15, C_TEXT, width=640)
 
-        tele_btn, tele_item = self.add_button("Telephoto", lambda: self.switch_lens("tele"), 14, width=13)
-        wide_btn, wide_item = self.add_button("Wide Angle", lambda: self.switch_lens("wide"), 14, width=13)
-        snap_btn, snap_item = self.add_button("Save Picture", self.save_picture, 14, width=13)
-        full_btn, full_item = self.add_button("Full Screen", lambda: self.set_fullscreen(not self.fullscreen),
-                                              14, width=13)
+        tele_btn = RoundButton(self, "Telephoto", lambda: self.switch_lens("tele"))
+        wide_btn = RoundButton(self, "Wide Angle", lambda: self.switch_lens("wide"))
+        snap_btn = RoundButton(self, "Save Picture", self.save_picture)
+        full_btn = RoundButton(self, "Exit Full Screen" if self.fullscreen else "Full Screen",
+                               lambda: self.set_fullscreen(not self.fullscreen))
+        full_btn.set_active(self.fullscreen)
         self._full_btn = full_btn
         self._lens_buttons = {"tele": tele_btn, "wide": wide_btn}
         self._viewer = {"live": live, "message": message, "box": frame_box}
@@ -829,9 +927,10 @@ class App(ControlUI):
             self.canvas.itemconfigure(message, width=max(vx1 - 80, 200))
             layout_sensors(w, h, top, bottom)
             y = h - 62
-            gap = 210
-            for i, item in enumerate((tele_item, wide_item, snap_item, full_item)):
-                self.canvas.coords(item, w / 2 + (i - 1.5) * gap, y)
+            gap = max(150, min(210, (w - 160) / 4))
+            for i, b in enumerate((tele_btn, wide_btn, snap_btn, full_btn)):
+                b.w = gap - 22
+                b.place(w / 2 + (i - 1.5) * gap, y)
             self.last_frame_id = -1   # force redraw at new size
 
         self.layout = layout
@@ -1110,7 +1209,7 @@ class App(ControlUI):
     def switch_lens(self, lens):
         self.lens = lens
         for key, btn in self._lens_buttons.items():
-            self.set_button_kind(btn, "accent" if key == lens else "normal")
+            btn.set_active(key == lens)
         self.stop_stream()
         url = f"rtsp://{self.current_ip}:{RTSP_PORT}{LENSES[lens][1]}"
         self.reader = StreamReader(url)
@@ -1186,8 +1285,10 @@ class App(ControlUI):
     def set_fullscreen(self, on):
         self.fullscreen = bool(on)
         self.root.attributes("-fullscreen", self.fullscreen)
-        if getattr(self, "_full_btn", None) and self._full_btn.winfo_exists():
-            self._full_btn.configure(text="Exit Full Screen" if self.fullscreen else "Full Screen")
+        b = getattr(self, "_full_btn", None)
+        if b is not None and b in self.round_buttons:
+            b.set_text("Exit Full Screen" if self.fullscreen else "Full Screen")
+            b.set_active(self.fullscreen)
 
     def quit(self):
         self.stop_stream()

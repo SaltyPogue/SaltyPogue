@@ -27,7 +27,7 @@ echo.
 
 echo [2/3] Building the app (this is the slow part)...
 %PY% -m PyInstaller --noconfirm --clean --onefile --windowed --log-level WARN ^
-    --name "Deep Sky Dwarf" --icon app_icon.ico --add-data "app_icon.ico;." --add-data "logo.png;." --add-data "messier.json;." dwarf_viewer.py
+    --name "Deep Sky Dwarf" --icon app_icon.ico --add-data "app_icon.ico;." --add-data "logo.png;." --add-data "messier.json;." --add-data "deepsky_icon.png;." dwarf_viewer.py
 if errorlevel 1 goto :fail
 copy /y "dist\Deep Sky Dwarf.exe" "Deep Sky Dwarf.exe" >nul
 if errorlevel 1 goto :fail

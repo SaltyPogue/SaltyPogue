@@ -84,6 +84,8 @@ C = {
     "goto_solar": (3, 11003), "stop_goto": (3, 11004),
     "start_capture": (3, 11005), "stop_capture": (3, 11006),
     "joystick": (6, 14006), "joystick_stop": (6, 14008),
+    "focus_step": (8, 15001), "focus_cont": (8, 15002), "focus_cont_stop": (8, 15003),
+    "astro_af": (8, 15004), "astro_af_stop": (8, 15005),
     "sched_sync": (13, 16100), "sched_get_all": (13, 16102), "sched_delete": (13, 16108),
     "switch_mode": (14, 16402), "switch_tech": (14, 16403), "enter_camera": (14, 16404),
     "get_state": (14, 16405),
@@ -97,7 +99,8 @@ STEP_TEXT = {"set_time": "setting the clock", "set_tz": "setting the time zone",
              "enter_camera": "starting the camera", "switch_tech": "selecting deep-sky mode",
              "preview_quality": "setting preview quality", "calibrate": "calibrating", "goto_dso": "GoTo",
              "goto_solar": "GoTo", "start_capture": "starting the shoot", "sched_get_all": "reading schedules",
-             "sched_sync": "sending the schedule", "sched_delete": "deleting the schedule"}
+             "sched_sync": "sending the schedule", "sched_delete": "deleting the schedule",
+             "astro_af": "autofocusing"}
 
 ASTRO_STATE = {0: "idle", 1: "running", 2: "stopping", 3: "stopped", 4: "plate solving"}
 
@@ -402,11 +405,32 @@ class ControlSession:
         self.request("stop_goto", timeout=8)
 
     def joystick(self, angle_deg, speed):
-        """angle: 0 = up, 90 = right. speed 0..1. Must be repeated every ~0.1 s while held."""
-        self.send_nowait("joystick", f_double(1, angle_deg % 360) + f_double(2, max(0.05, min(1.0, speed))))
+        """angle as on screen: 0 = up, 90 = right. speed 0..1. Repeat every ~0.1 s while held.
+        The telescope measures angles from the right, counterclockwise (0 = right, 90 = up), so convert.
+        (Field-confirmed on a DWARF 3: sending 0 moved right, 90 moved up.)"""
+        device_angle = (90 - angle_deg) % 360
+        self.send_nowait("joystick", f_double(1, device_angle) + f_double(2, max(0.05, min(1.0, speed))))
 
     def joystick_stop(self):
         self.send_nowait("joystick_stop")
+
+    # ---------- focus (direction: 0 = far / infinity, 1 = near)
+
+    def autofocus(self):
+        """Star-based autofocus (astro mode). Blocks until it finishes."""
+        self.ok("astro_af", f_int(1, 0), timeout=240, what="Autofocus")
+
+    def stop_autofocus(self):
+        self.request("astro_af_stop", timeout=8)
+
+    def focus_step(self, direction):
+        self.send_nowait("focus_step", f_int(1, direction))
+
+    def focus_start(self, direction):
+        self.send_nowait("focus_cont", f_int(1, direction))
+
+    def focus_stop(self):
+        self.send_nowait("focus_cont_stop")
 
     def set_capture_settings(self, exposure_name, gain, filter_index, frames):
         idx = dict(exposures_for(self.model)).get(str(exposure_name))

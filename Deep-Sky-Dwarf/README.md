@@ -46,6 +46,11 @@ FULL CONTROL
   This PC drives the telescope. The telescope accepts only one controller,
   so the phone app is locked out while Full Control is on. Click Watch Only
   to hand control back. Close the phone app before turning it on.
+  Under the mode buttons (Full Control only):
+   Calibrate   - align the telescope with the sky (once per setup)
+   Auto Focus  - focus on stars automatically (point at a star field)
+   Focus - / + - tap for a small step, hold to keep moving
+                 (- = nearer, + = farther / infinity)
   Tabs on the right:
    Status  - battery, storage, temperature, capture progress (live)
    Drive   - virtual D-pad: hold an arrow to move, let go to stop.
@@ -80,6 +85,12 @@ Rules the telescope enforces:
 - Leave at least 5 minutes between targets.
 - Deep-sky targets only (no planets) in schedules.
 Edit and Delete buttons appear next to planned schedules.
+
+
+SALTYPOGUE
+----------
+Click the Deep Sky Dwarf icon in the lower-left corner to open
+www.saltypogue.com.
 
 
 GALLERY
