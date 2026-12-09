@@ -1,0 +1,426 @@
+"""
+Full Control engine for DWARF 3 / DWARF mini.
+
+Holds ONE persistent connection (ws://<ip>:9900). While it is open the telescope refuses other
+controllers (the DWARFLAB app gets "device occupied"), which is what "Full Control" means.
+
+Standalone: only the Python standard library. Message layouts and command numbers are protocol
+facts documented by the community (dwarf_python_api, dwarflab-sdk); no code from them is used.
+"""
+
+import json
+import socket
+import struct
+import threading
+import time
+import uuid
+from datetime import datetime
+
+import dwarf_errors
+from dwarf_schedule import (_WebSocket, _Closed, _parse, _int, _str, _varint, _field_varint, _field_bytes,
+                            decode_packet, decode_all_schedules, ScheduleError, TelescopeBusy, CLIENT_ID,
+                            CONTROL_PORT)
+import dwarf_status as dst
+
+# ---------------------------------------------------------------- protobuf field encoders
+
+def f_int(n, v):
+    return _field_varint(n, int(v)) if v else b""
+
+
+def f_double(n, v):
+    return _varint((n << 3) | 1) + struct.pack("<d", float(v))
+
+
+def f_str(n, s):
+    return _field_bytes(n, s)
+
+
+def f_bool(n, b):
+    return _field_varint(n, 1) if b else b""
+
+
+def f_msg(n, body):
+    return _varint((n << 3) | 2) + _varint(len(body)) + body
+
+
+def packet(module, cmd, data=b""):
+    return (f_int(1, 1) + f_int(2, 20) + f_int(3, 4) + f_int(4, module) + f_int(5, cmd) + f_int(6, 0) +
+            (f_msg(7, data) if data else b"") + f_str(8, CLIENT_ID))
+
+
+# ---------------------------------------------------------------- tables (per model)
+
+# exposure name -> index (astro-relevant values; same on DWARF 3 and mini, mini adds 180 s)
+EXPOSURES = [("1", 120), ("2", 129), ("4", 138), ("5", 141), ("8", 147), ("10", 150), ("13", 153),
+             ("15", 156), ("30", 159), ("45", 160), ("60", 162), ("90", 163), ("120", 165)]
+EXPOSURES_MINI_EXTRA = [("180", 168)]
+GAINS = list(range(40, 241, 10))           # astro gain range (displayed value)
+FILTERS = [("Astro Filter", 1, "Astro (broadband)"), ("Duo-Band Filter", 2, "Duo-band (nebula)")]
+PLANETS = [("Moon", 8), ("Mercury", 1), ("Venus", 2), ("Mars", 3), ("Jupiter", 4), ("Saturn", 5),
+           ("Uranus", 6), ("Neptune", 7)]
+
+
+def exposures_for(model):
+    return EXPOSURES + (EXPOSURES_MINI_EXTRA if model == "mini" else [])
+
+
+def gain_index(gain):
+    return int(gain) // 10 * 3        # 0->0, 10->3, ... 60->18 (DWARF gain table)
+
+
+# parameter ids (astro mode, tele camera)
+P_ASTRO_EXPOSURE = 0x0201000000000001
+P_ASTRO_GAIN = 0x0201000000000002
+P_ASTRO_IR_FILTER = 0x020100000000000D
+P_ASTRO_STACK_COUNT = 0x0202000000000010
+
+# commands: (module, cmd)
+C = {
+    "set_time": (4, 13000), "set_tz": (4, 13001), "set_location": (4, 13010),
+    "preview_quality": (1, 10050),
+    "calibrate": (3, 11000), "stop_calibrate": (3, 11001), "goto_dso": (3, 11002),
+    "goto_solar": (3, 11003), "stop_goto": (3, 11004),
+    "start_capture": (3, 11005), "stop_capture": (3, 11006),
+    "joystick": (6, 14006), "joystick_stop": (6, 14008),
+    "sched_sync": (13, 16100), "sched_get_all": (13, 16102), "sched_delete": (13, 16108),
+    "switch_mode": (14, 16402), "switch_tech": (14, 16403), "enter_camera": (14, 16404),
+    "get_state": (14, 16405),
+    "set_exposure": (15, 16700), "set_gain": (15, 16701), "set_int_param": (15, 16703),
+}
+# where each reply keeps its result code (default: field 1)
+CODE_FIELD = {16405: 7, 16102: 2, 16100: 3, 16108: 2, 16101: 2}
+
+ASTRO_STATE = {0: "idle", 1: "running", 2: "stopping", 3: "stopped", 4: "plate solving"}
+
+
+class ControlError(Exception):
+    pass
+
+
+class ControlSession:
+    """Persistent controller connection. All public methods are thread-safe and blocking."""
+
+    def __init__(self, ip, on_event=None):
+        self.ip = ip
+        self.on_event = on_event or (lambda kind, data: None)
+        self.ws = None
+        self.alive = False
+        self.device_id = None          # 2 = DWARF 3, 4 = DWARF mini (as reported by the scope)
+        self._send_lock = threading.Lock()
+        self._waiters = {}             # cmd -> [event, result]
+        self._wlock = threading.Lock()
+        self.state = {}                # live status (same keys as dwarf_status) + goto/calib/capture
+        self._threads = []
+        self._closed_code = None
+
+    # ---------- connection
+
+    def open(self, timeout=6.0):
+        try:
+            self.ws = _WebSocket(self.ip, CONTROL_PORT, timeout=timeout)
+        except OSError:
+            raise ControlError("Couldn't reach the telescope. Check that it's on and on the same Wi-Fi.")
+        self.ws.sock.settimeout(None)
+        self.alive = True
+        for target in (self._reader, self._keepalive):
+            t = threading.Thread(target=target, daemon=True)
+            t.start()
+            self._threads.append(t)
+        # the telescope closes the socket at once (code 4409) if another controller is connected
+        time.sleep(0.6)
+        if getattr(self, "_closed_code", None) == 4409:
+            raise TelescopeBusy("The DWARFLAB app (or another program) is controlling the telescope.\n"
+                                "Close it or disconnect it on your phone, then try again.")
+        if not self.alive:
+            raise ControlError("The telescope closed the connection.")
+
+    def close(self):
+        if self.alive:
+            try:
+                self.send_nowait("joystick_stop")
+            except Exception:
+                pass
+        self.alive = False
+        if self.ws:
+            self.ws.close()
+            try:
+                self.ws.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        with self._wlock:
+            for w in self._waiters.values():
+                w[0].set()
+
+    @property
+    def model(self):
+        return "mini" if self.device_id == 4 else "dwarf3"
+
+    # ---------- low level
+
+    def send_nowait(self, name, data=b""):
+        module, cmd = C[name]
+        with self._send_lock:
+            if not self.alive:
+                raise ControlError("Not connected to the telescope.")
+            self.ws.send_binary(packet(module, cmd, data))
+
+    def request(self, name, data=b"", timeout=10.0):
+        """Send a command and wait for its reply. Returns (code, reply_bytes)."""
+        module, cmd = C[name]
+        ev = threading.Event()
+        slot = [ev, None]
+        with self._wlock:
+            self._waiters[cmd] = slot
+        try:
+            self.send_nowait(name, data)
+            if not ev.wait(timeout):
+                raise ControlError("The telescope didn't answer in time.")
+            if slot[1] is None:
+                raise ControlError("Lost the connection to the telescope.")
+            return slot[1]
+        finally:
+            with self._wlock:
+                if self._waiters.get(cmd) is slot:
+                    del self._waiters[cmd]
+
+    def ok(self, name, data=b"", timeout=10.0, what="That"):
+        code, reply = self.request(name, data, timeout)
+        if code != 0:
+            raise ControlError(f"{what} didn't work: {dwarf_errors.describe(code)}.")
+        return reply
+
+    def _reader(self):
+        try:
+            while self.alive:
+                op, payload = self.ws.recv_message()
+                if op != 0x2:
+                    continue
+                try:
+                    self._dispatch(decode_packet(payload))
+                except ValueError:
+                    continue
+        except _Closed as c:
+            self._closed_code = c.code
+        except Exception:
+            pass
+        was_alive = self.alive
+        self.alive = False
+        with self._wlock:
+            for w in self._waiters.values():
+                w[0].set()
+        if was_alive and getattr(self, "_closed_code", None) != 4409:
+            self.on_event("disconnected", None)
+
+    def _keepalive(self):
+        n = 0
+        while self.alive:
+            time.sleep(1)
+            n += 1
+            if n % 10 == 0:
+                try:
+                    with self._send_lock:
+                        if self.alive:
+                            self.ws.send_binary(b"", opcode=0x9)          # websocket ping
+                    self.send_nowait("get_state")                         # refreshes battery etc.
+                except Exception:
+                    pass
+
+    def _dispatch(self, pkt):
+        cmd, data = pkt["cmd"], pkt["data"]
+        if pkt.get("device_id") in (1, 2, 3, 4, 5) and self.device_id is None:
+            self.device_id = pkt["device_id"]
+        f = _parse(data) if data else {}
+        changed = None
+        if cmd == 16405:
+            info = dst.decode_state_info(data)
+            self.state.update({k: v for k, v in info.items() if k != "code"})
+            changed = "status"
+        elif cmd == 15201:
+            v = _int(f, 1, bits=32)
+            if 0 <= v <= 100:
+                self.state["battery"] = v
+                changed = "status"
+        elif cmd == 15202:
+            self.state["charging"] = _int(f, 1, bits=32) == 2
+            changed = "status"
+        elif cmd == 15203:
+            if _int(f, 2):
+                self.state["storage_free"], self.state["storage_total"] = dst._storage_gb(_int(f, 1), _int(f, 2))
+                changed = "status"
+        elif cmd == 15243:
+            t = _int(f, 2, bits=32)
+            if _int(f, 1, bits=32) == 0 and dst._plausible_temp(t):
+                self.state["temp_c"] = t
+                changed = "status"
+        elif cmd in dst.PROGRESS_CMDS:
+            self.state["progress"] = dst.decode_progress(data, cmd)
+            self.state["capturing"] = True
+            changed = "status"
+        elif cmd == 15208:
+            st = _int(f, 1, bits=32)
+            self.state["capturing"] = st in (1, 2)
+            self.state["capture_state"] = st
+            changed = "capture"
+        elif cmd == 15210:
+            self.state["calibration"] = ASTRO_STATE.get(_int(f, 1, bits=32), "?")
+            self.state["solves"] = _int(f, 2, bits=32)
+            changed = "calibration"
+        elif cmd == 15211:
+            self.state["goto"] = ASTRO_STATE.get(_int(f, 1, bits=32), "?")
+            if _str(f, 2):
+                self.state["goto_target"] = _str(f, 2)
+            changed = "goto"
+        elif cmd == 15212:
+            self.state["tracking"] = _int(f, 1, bits=32) == 1
+            if _str(f, 2):
+                self.state["tracking_target"] = _str(f, 2)
+            changed = "tracking"
+        # wake whoever waits for this reply (replies are type 1)
+        if pkt["type"] == 1:
+            with self._wlock:
+                slot = self._waiters.get(cmd)
+            if slot:
+                code = _int(f, CODE_FIELD.get(cmd, 1), bits=32) if f else 0
+                slot[1] = (code, data)
+                slot[0].set()
+        if changed:
+            self.on_event(changed, dict(self.state))
+
+    # ---------- high level actions (call from a worker thread)
+
+    def handshake(self, lat=None, lon=None, tz_name=None):
+        """Sync clock, time zone and location, then read the state (identifies the model)."""
+        now = time.time()
+        offset_h = round((datetime.now() - datetime.utcnow()).total_seconds() / 3600 * 4) / 4
+        self.request("set_time", f_int(1, int(now)) + f_double(2, offset_h))
+        if tz_name:
+            self.request("set_tz", f_str(1, tz_name))
+        if lat is not None and lon is not None:
+            self.request("set_location", f_double(1, lat) + f_double(2, lon) + f_double(3, 0.0))
+        self.request("get_state", timeout=8)
+
+    def enter_astro_mode(self):
+        self.ok("switch_mode", f_int(1, 2), what="Switching to astro mode")
+        self.ok("enter_camera", what="Starting the camera")
+        self.ok("switch_tech", f_int(1, 2), what="Selecting deep-sky stacking")
+        try:
+            self.request("preview_quality", f_int(1, 1), timeout=4)
+        except ControlError:
+            pass
+        self.state["astro_mode"] = True
+
+    def calibrate(self):
+        self.ok("calibrate", timeout=300, what="Calibration")
+
+    def goto_dso(self, ra_hours, dec_deg, name):
+        self.ok("goto_dso", f_double(1, ra_hours) + f_double(2, dec_deg) + f_str(3, name or "Target"),
+                timeout=300, what=f"GoTo {name}")
+
+    def goto_solar(self, index, name, lat, lon):
+        self.ok("goto_solar", f_int(1, index) + f_double(2, lon) + f_double(3, lat) + f_str(4, name),
+                timeout=300, what=f"GoTo {name}")
+
+    def stop_goto(self):
+        self.request("stop_goto", timeout=8)
+
+    def joystick(self, angle_deg, speed):
+        """angle: 0 = up, 90 = right. speed 0..1. Must be repeated every ~0.1 s while held."""
+        self.send_nowait("joystick", f_double(1, angle_deg % 360) + f_double(2, max(0.05, min(1.0, speed))))
+
+    def joystick_stop(self):
+        self.send_nowait("joystick_stop")
+
+    def set_capture_settings(self, exposure_name, gain, filter_index, frames):
+        idx = dict(exposures_for(self.model)).get(str(exposure_name))
+        if idx is None:
+            raise ControlError(f"{exposure_name} s isn't available on this telescope.")
+        self.ok("set_exposure", f_int(1, P_ASTRO_EXPOSURE) + f_int(2, 1) + f_int(3, idx), what="Setting exposure")
+        self.ok("set_gain", f_int(1, P_ASTRO_GAIN) + f_int(2, 1) + f_int(3, int(gain)), what="Setting gain")
+        self.ok("set_int_param", f_int(1, P_ASTRO_IR_FILTER) + f_int(2, int(filter_index)), what="Setting filter")
+        self.ok("set_int_param", f_int(1, P_ASTRO_STACK_COUNT) + f_int(2, int(frames)), what="Setting frame count")
+
+    def start_capture(self, filter_index):
+        self.ok("start_capture", f_int(1, int(filter_index)), timeout=20, what="Starting the shoot")
+
+    def stop_capture(self):
+        self.request("stop_capture", timeout=15)
+
+    # ---------- schedules
+
+    def get_schedules(self):
+        code, data = self.request("sched_get_all", timeout=10)
+        res = decode_all_schedules(data)
+        if res["code"] != 0:
+            raise ControlError(f"Couldn't read schedules: {dwarf_errors.describe(res['code'])}.")
+        return res["schedules"]
+
+    def delete_schedule(self, schedule_id):
+        self.ok("sched_delete", f_str(1, schedule_id), what="Deleting the schedule")
+
+    def sync_schedule(self, sched):
+        """sched: dict from build_schedule(). Returns the reply code (0 = accepted)."""
+        code, data = self.request("sched_sync", encode_schedule(sched, self.device_id or 2), timeout=15)
+        if code != 0:
+            friendly = {
+                -16308: "The telescope only accepts a schedule within 12 hours of its start time.",
+                -16301: "One of the time windows isn't valid (each must be whole minutes, end after start).",
+            }.get(code, dwarf_errors.describe(code))
+            raise ControlError(f"The telescope didn't accept the schedule: {friendly}")
+        return code
+
+
+# ---------------------------------------------------------------- schedule encoding
+
+def minute(ts):
+    ts = int(ts)
+    return ts - ts % 60
+
+
+def build_task(t, model):
+    """t: {name, ra (hours), dec, start, end (epoch s), exposure (name), gain, filter_index, frames}"""
+    idx = dict(exposures_for(model)).get(str(t["exposure"]))
+    if idx is None:
+        raise ControlError(f"{t['exposure']} s isn't available on this telescope ({t['name']}).")
+    fname = next((f[0] for f in FILTERS if f[1] == int(t["filter_index"])), "Astro Filter")
+    return {
+        "name": t["name"], "wellknownName": t.get("common") or t["name"],
+        "ra": float(t["ra"]), "dec": float(t["dec"]),
+        "startTime": minute(t["start"]), "endTime": minute(t["end"]),
+        "shutterIndex": idx, "shutterName": str(t["exposure"]),
+        "gainIndex": gain_index(t["gain"]), "gainName": str(int(t["gain"])),
+        "count": int(t["frames"]), "stacked": None,
+        "filterModeIndex": int(t["filter_index"]), "filterModeName": fname,
+        "isMosaicMode": False, "horizontalScale": 100, "verticalScale": 100, "rotation": -1,
+        "atlasSortTypeValue": 0, "cometQueryName": "",
+    }
+
+
+def build_schedule(name, tasks, lat, lon, city, model, autofocus=False):
+    built = [build_task(t, model) for t in tasks]
+    for b in built:
+        if b["endTime"] <= b["startTime"]:
+            raise ControlError(f"{b['name']}: the end time must be after the start time.")
+    built.sort(key=lambda b: b["startTime"])
+    for a, b in zip(built, built[1:]):
+        if b["startTime"] < a["endTime"] + 300:
+            raise ControlError(f"Leave at least 5 minutes between {a['name']} and {b['name']}.")
+    return {
+        "id": str(uuid.uuid4()), "name": name, "tasks": built,
+        "params": {"longitude": lon, "latitude": lat, "cityName": city or "", "focusMode": 1 if autofocus else 0,
+                   "calibrationMode": 0},
+    }
+
+
+def encode_schedule(s, device_id):
+    now = int(time.time())
+    start = min(t["startTime"] for t in s["tasks"])
+    end = max(t["endTime"] for t in s["tasks"])
+    tasks = b"".join(
+        f_msg(13, f_str(1, s["id"]) + f_str(2, json.dumps(t, ensure_ascii=False)) +
+              f_str(7, str(uuid.uuid4())) + f_int(10, 2))
+        for t in s["tasks"])
+    msg = (f_str(1, s["id"]) + f_str(2, s["name"]) + f_int(3, device_id) + f_int(5, start) + f_int(6, end) +
+           f_int(8, now) + f_int(9, now) + f_int(10, 1) + tasks + f_int(15, 1) +
+           f_str(16, json.dumps(s["params"], ensure_ascii=False)) + f_int(17, now))
+    return f_msg(1, msg)

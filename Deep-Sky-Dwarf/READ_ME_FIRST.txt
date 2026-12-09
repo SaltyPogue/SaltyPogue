@@ -1,0 +1,113 @@
+DEEP SKY DWARF  2.0
+===================
+by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
+
+A Windows program for the DWARF 3 and DWARF mini smart telescopes. Use it
+instead of the DWARFLAB phone app, or alongside it.
+Unofficial: not made by or affiliated with DWARFLAB.
+
+
+ONE-TIME SETUP (about 5 minutes)
+--------------------------------
+1. Unzip this folder somewhere permanent, e.g. Documents\Deep Sky Dwarf.
+2. Double-click  BUILD_APP.bat
+   - If Python isn't on the PC it installs it, then asks you to run
+     BUILD_APP.bat a second time.
+   - When it finishes there is a "Deep Sky Dwarf" shortcut on your Desktop.
+3. "Deep Sky Dwarf.exe" is a single file. Copy it to any Windows PC and it
+   runs with nothing else installed.
+If Windows says "Windows protected your PC", click More info > Run anyway.
+
+
+FIRST TIME YOU OPEN IT
+----------------------
+A welcome guide walks you through it:
+1. Turn on the DWARF (level, clear view of the sky).
+2. Put it on your home Wi-Fi once with the DWARFLAB phone app
+   (Settings > STA mode). No home Wi-Fi? Join this PC to the DWARF's own
+   Wi-Fi network instead (it appears at 192.168.88.1).
+3. Set your location (needed for GoTo, calibration and schedules).
+   If Stellarium is installed and running, "Get from Stellarium" fills it in.
+Then click your telescope.
+
+
+TWO MODES
+---------
+WATCH ONLY (default)
+  Live view, status panel (battery, storage, temperature, capture
+  progress), schedules (view only) and gallery. You keep using the
+  phone app to control the telescope.
+  Live view needs LIVE open in the DWARFLAB app.
+
+FULL CONTROL
+  This PC drives the telescope. The telescope accepts only one controller,
+  so the phone app is locked out while Full Control is on. Click Watch Only
+  to hand control back. Close the phone app before turning it on.
+  Tabs on the right:
+   Status  - battery, storage, temperature, capture progress (live)
+   Drive   - virtual D-pad: hold an arrow to move, let go to stop.
+             Slow / Medium / Fast. Arrow keys work too.
+   GoTo    - 1 Calibrate (once per setup)  2 Choose a target  3 GoTo
+   Shoot   - exposure, gain, filter, number of frames, Start / Stop
+
+
+ATLAS (choosing targets)
+------------------------
+- Built in: all 110 Messier objects, listed best-placed first, with when
+  each is up tonight from your location.
+- Stellarium: if Stellarium is running with its Remote Control plugin on,
+  search finds anything Stellarium knows - Sharpless (type Sh2-155), NGC,
+  IC, named stars - and "Stellarium selection" grabs whatever you clicked
+  in Stellarium.
+  To turn the plugin on: Stellarium > Configuration (F2) > Plugins >
+  Remote Control > tick "Load at startup", restart Stellarium.
+- Moon and planets: the telescope calculates their positions itself.
+- Or type coordinates (RA / Dec, J2000).
+
+
+SCHEDULES
+---------
+Schedules run on the telescope by itself, even after you close this
+program (keep the DWARF on and on Wi-Fi; it wakes for each target).
+In Full Control: Schedules > + New Schedule, add targets from the Atlas.
+Each target gets its best window tonight automatically; adjust times,
+exposure, gain, filter and frames, then Send to Telescope.
+Rules the telescope enforces:
+- It accepts a schedule only within 12 hours before it starts.
+- Leave at least 5 minutes between targets.
+- Deep-sky targets only (no planets) in schedules.
+Edit and Delete buttons appear next to planned schedules.
+
+
+GALLERY
+-------
+Browse the astro sessions saved on the telescope, view the stacked
+image, and Save to PC (Pictures\Deep Sky Dwarf\<target>). Works in both
+modes.
+
+
+TROUBLESHOOTING
+---------------
+* Telescope not found -> Type in an Address (the IP shown in the app).
+* "Telescope is busy" -> the phone app (or another program) is connected.
+  Close it, then try again.
+* No live picture -> open LIVE in the DWARFLAB app.
+* Calibration / GoTo failed -> check for clouds, level the scope, wait
+  until it's properly dark.
+* After driving with the D-pad, run Calibrate again before a GoTo.
+* Antivirus blocks the .exe -> use RUN_WITHOUT_BUILDING.bat instead.
+
+
+TECHNICAL NOTES
+---------------
+Standalone: Python standard library + OpenCV/Pillow/NumPy (installed by
+BUILD_APP.bat for the video). The telescope protocol is implemented
+in-house; command numbers and message layouts are protocol facts from
+community documentation (dwarf_python_api, dwarflab-sdk), no code copied.
+Control: ws://<ip>:9900 (protobuf). Live video: rtsp://<ip>:554/ch0|ch1/stream0.
+Album: http://<ip>:8082/album/list/mediaInfos, files on port 80.
+Stellarium: Remote Control API, http://127.0.0.1:8090.
+Messier positions from the OpenNGC database by Mattia Verga (CC-BY-SA 4.0).
+Source files: dwarf_viewer.py (main window), control_ui.py (Full Control
+screens), dwarf_control.py, dwarf_status.py, dwarf_schedule.py,
+dwarf_atlas.py, dwarf_album.py, dwarf_errors.py, theme.py.

@@ -1,0 +1,168 @@
+"""
+Reads live status from a DWARF telescope: battery, storage, temperature and capture progress.
+
+Read-only and short-lived: connects to ws://<ip>:9900, asks once, listens a few seconds, disconnects.
+It never takes the "master lock", so the DWARFLAB app can still connect whenever it wants.
+
+Messages used (from the community dwarf_python_api project, MIT licence):
+  16405 GET_DEVICE_STATE_INFO (module 14)  -> ResGetDeviceStateInfo
+        6 device_state_info { 3 charging_state{1 state}  4 storage_info{1 available 2 total 4 is_valid}
+                              7 temperature{1 code 2 temp_c}  9 battery_info{1 percentage} }
+        2 tele / 3 wide camera_state_info { 1 exclusive_state{ 1 capture_raw_state{1 state} ... }
+                                            7 cmos_temperature{1 temp_c} }
+  Notifications the telescope pushes:
+        15201 battery %  (ComResWithInt: 1 value)       15202 charging (ComResWithInt)
+        15203 storage    (StorageInfo)                  15243 temperature (Temperature)
+        15209 / 15237 / 15263 capture progress { 1 total 2 update_type 3 current 4 stacked 7 target_name }
+"""
+
+import socket
+import time
+
+from dwarf_schedule import (_WebSocket, _Closed, _parse, _int, _str, build_packet, decode_packet,
+                            ScheduleError, TelescopeBusy, CONTROL_PORT)
+
+MODULE_DEVICE_CONFIG = 14
+CMD_GET_DEVICE_STATE_INFO = 16405
+CMD_NOTIFY_ELE = 15201
+CMD_NOTIFY_CHARGE = 15202
+CMD_NOTIFY_SDCARD_INFO = 15203
+CMD_NOTIFY_TEMPERATURE = 15243
+PROGRESS_CMDS = {15209: "Telephoto", 15237: "Wide angle", 15263: "Mosaic"}
+
+BUSY_STATUS = "Paused while the DWARFLAB app is connected"
+
+
+def _sub(fields, num):
+    v = fields.get(num, [None])[-1]
+    return _parse(v) if isinstance(v, bytes) else None
+
+
+def _plausible_temp(t):
+    return t is not None and -60 <= t <= 120
+
+
+def _storage_gb(available, total):
+    """The library logs these as GB; fall back to MB if the numbers look like MB."""
+    if total > 4096:
+        return available / 1024.0, total / 1024.0
+    return float(available), float(total)
+
+
+def _camera_capturing(cam):
+    if not cam:
+        return False
+    ex = _sub(cam, 1)
+    if not ex:
+        return False
+    for field in (1, 6):            # capture_raw_state, capture_cali_frame_state (darks)
+        st = _sub(ex, field)
+        if st is not None and _int(st, 1, bits=32) == 1:    # OPERATION_STATE_RUNNING
+            return True
+    return False
+
+
+def decode_state_info(data):
+    f = _parse(data)
+    out = {"code": _int(f, 7, bits=32)}
+    dev = _sub(f, 6)
+    if dev:
+        bat = _sub(dev, 9)
+        if bat is not None:
+            out["battery"] = max(0, min(100, _int(bat, 1, bits=32)))
+        chg = _sub(dev, 3)
+        if chg is not None:
+            out["charging"] = _int(chg, 1, bits=32) == 2
+        sto = _sub(dev, 4)
+        if sto is not None and _int(sto, 2):
+            out["storage_free"], out["storage_total"] = _storage_gb(_int(sto, 1), _int(sto, 2))
+        tmp = _sub(dev, 7)
+        if tmp is not None and _int(tmp, 1, bits=32) == 0 and _plausible_temp(_int(tmp, 2, bits=32)):
+            out["temp_c"] = _int(tmp, 2, bits=32)
+    tele, wide = _sub(f, 2), _sub(f, 3)
+    out["capturing"] = _camera_capturing(tele) or _camera_capturing(wide)
+    for cam in (tele, wide):
+        if cam:
+            ct = _sub(cam, 7)
+            if ct is not None and 1 in ct and _plausible_temp(_int(ct, 1, bits=32)):
+                out.setdefault("sensor_temp_c", _int(ct, 1, bits=32))
+    return out
+
+
+def decode_progress(data, cmd):
+    f = _parse(data)
+    return {
+        "total": _int(f, 1, bits=32), "update_type": _int(f, 2, bits=32),
+        "current": _int(f, 3, bits=32), "stacked": _int(f, 4, bits=32),
+        "target": _str(f, 7), "kind": PROGRESS_CMDS.get(cmd, ""), "at": time.time(),
+    }
+
+
+def fetch_status(ip, listen=2.0, capture_listen=7.0, timeout=6.0):
+    """One short visit to the telescope. Returns a dict of whatever it reported."""
+    try:
+        ws = _WebSocket(ip, CONTROL_PORT, timeout=timeout)
+    except ScheduleError:
+        raise
+    except OSError:
+        raise ScheduleError("Can't reach the telescope")
+    status = {}
+    try:
+        ws.send_binary(build_packet(MODULE_DEVICE_CONFIG, CMD_GET_DEVICE_STATE_INFO))
+        start = time.monotonic()
+        deadline = start + timeout
+        got_state = False
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            ws.sock.settimeout(max(0.05, remaining))
+            try:
+                op, payload = ws.recv_message()
+            except socket.timeout:
+                break
+            if op != 0x2:
+                continue
+            try:
+                pkt = decode_packet(payload)
+                cmd, data = pkt["cmd"], pkt["data"]
+                if cmd == CMD_GET_DEVICE_STATE_INFO:
+                    info = decode_state_info(data)
+                    for k, v in info.items():
+                        status.setdefault(k, v)       # pushed notifications are fresher
+                    got_state = True
+                    # listen a little for pushed notifications; longer if a capture is running
+                    wait = capture_listen if info.get("capturing") and "progress" not in status else listen
+                    deadline = start + max(wait, time.monotonic() - start + 0.3)
+                elif cmd == CMD_NOTIFY_ELE:
+                    v = _int(_parse(data), 1, bits=32)
+                    if 0 <= v <= 100:
+                        status["battery"] = v
+                elif cmd == CMD_NOTIFY_CHARGE:
+                    status["charging"] = _int(_parse(data), 1, bits=32) == 2
+                elif cmd == CMD_NOTIFY_SDCARD_INFO:
+                    sf = _parse(data)
+                    if _int(sf, 2):
+                        status["storage_free"], status["storage_total"] = _storage_gb(_int(sf, 1), _int(sf, 2))
+                elif cmd == CMD_NOTIFY_TEMPERATURE:
+                    tf = _parse(data)
+                    if _int(tf, 1, bits=32) == 0 and _plausible_temp(_int(tf, 2, bits=32)):
+                        status["temp_c"] = _int(tf, 2, bits=32)
+                elif cmd in PROGRESS_CMDS:
+                    status["progress"] = decode_progress(data, cmd)
+                    status["capturing"] = True
+                    if got_state:
+                        deadline = min(deadline, time.monotonic() + 0.3)
+            except ValueError:
+                continue
+        if not got_state and not status:
+            raise ScheduleError("The telescope didn't answer")
+        return status
+    except _Closed as c:
+        if c.code == 4409:
+            raise TelescopeBusy(BUSY_STATUS)
+        raise ScheduleError("The telescope closed the connection")
+    except OSError:
+        raise ScheduleError("Connection to the telescope dropped")
+    finally:
+        ws.close()

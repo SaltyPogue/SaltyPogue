@@ -1,0 +1,1215 @@
+"""
+Deep Sky Dwarf  (by SaltyPogue)
+-------------------------------
+A simple Windows desktop viewer for DWARFLAB smart telescopes (DWARF 3, DWARF mini).
+
+How it works:
+  * The telescope must be on the same Wi-Fi as this computer (DWARFLAB app -> STA mode),
+    or this computer can join the telescope's own hotspot (address 192.168.88.1).
+  * The telescope only sends a picture while LIVE is open in the DWARFLAB app.
+  * Video comes from the telescope's built-in RTSP streams:
+        Telephoto  -> rtsp://<ip>:554/ch0/stream0
+        Wide angle -> rtsp://<ip>:554/ch1/stream0
+
+Unofficial tool. Not made by or affiliated with DWARFLAB.
+"""
+
+import os
+import sys
+
+# Low-latency settings for the video decoder. Must be set before cv2 is imported.
+TRANSPORT_OPTIONS = [
+    "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|max_delay;500000",
+    "rtsp_transport;udp|fflags;nobuffer|flags;low_delay|max_delay;500000",
+]
+os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = TRANSPORT_OPTIONS[0]
+os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
+os.environ.setdefault("OPENCV_FFMPEG_LOGLEVEL", "-8")
+
+import ipaddress
+import json
+import queue
+import socket
+import threading
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image, ImageTk
+
+import tkinter as tk
+
+import dwarf_schedule as ds
+import dwarf_status as dst
+from control_ui import ControlUI
+from dwarf_control import ControlError as dc_errors
+
+APP_NAME = "Deep Sky Dwarf"
+APP_VERSION = "2.0"
+COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
+SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
+
+RTSP_PORT = 554
+CONTROL_PORT = 9900          # DWARF command port; used to recognise a DWARF on the network
+INFO_PORT = 8082             # DWARF device web server; used to guess the model name
+HOTSPOT_IP = "192.168.88.1"  # address of the telescope when you join its own Wi-Fi
+
+LENSES = {
+    "tele": ("Telephoto", "/ch0/stream0"),
+    "wide": ("Wide Angle", "/ch1/stream0"),
+}
+
+# Colours
+C_TEXT = "#e8eefc"
+C_DIM = "#a9b8d8"
+C_BTN = "#1c2f57"
+C_BTN_HOVER = "#2c4f8f"
+C_ACCENT = "#d99a2b"
+C_ACCENT_HOVER = "#f0b548"
+C_CARD = "#13254a"
+C_CARD_HOVER = "#23468a"
+C_LIVE = "#ff4d4d"
+C_PANEL = "#0a1224"
+C_GOOD = "#7ddc8a"
+
+FONT = "Segoe UI"
+STATUS_INTERVAL = 30        # seconds between short status reads
+SIDE_W = 330                # width of the control panel
+
+
+# --------------------------------------------------------------------------- helpers
+
+def resource_path(name):
+    """Find bundled files both when run as a script and as a packaged .exe."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, name)
+
+
+def settings_path():
+    base = os.environ.get("APPDATA") or str(Path.home())
+    folder = Path(base) / SETTINGS_FOLDER
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / "settings.json"
+
+
+def load_settings():
+    try:
+        with open(settings_path(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {"cameras": {}}
+
+
+def save_settings(data):
+    try:
+        with open(settings_path(), "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+    except Exception:
+        pass
+
+
+def pictures_folder():
+    folder = Path.home() / "Pictures" / "Deep Sky Dwarf"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def clean_address(text):
+    """Accept '192.168.1.40', 'rtsp://192.168.1.40/ch0/stream0', etc. Return an IP string or None."""
+    t = (text or "").strip()
+    for prefix in ("rtsp://", "http://", "https://"):
+        if t.lower().startswith(prefix):
+            t = t[len(prefix):]
+    t = t.split("/")[0].split(":")[0].strip()
+    try:
+        return str(ipaddress.IPv4Address(t))
+    except ValueError:
+        return None
+
+
+# --------------------------------------------------------------------------- network discovery
+
+def local_ipv4_addresses():
+    ips = set()
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))  # no packets are sent; this just picks the main adapter
+        ips.add(s.getsockname()[0])
+        s.close()
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(info[4][0])
+    except OSError:
+        pass
+    return sorted(ip for ip in ips if not ip.startswith(("127.", "169.254.")))
+
+
+def port_open(ip, port, timeout=0.6):
+    try:
+        with socket.create_connection((ip, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def guess_model(ip):
+    """Best-effort model name from the telescope's built-in web server."""
+    try:
+        with urllib.request.urlopen(f"http://{ip}:{INFO_PORT}/", timeout=1.5) as r:
+            body = r.read(20000).decode("utf-8", "ignore").lower()
+        if "mini" in body:
+            return "DWARF mini"
+        if "dwarf3" in body or "dwarf 3" in body or "dwarf_3" in body:
+            return "DWARF 3"
+    except Exception:
+        pass
+    return "DWARF Telescope"
+
+
+def find_dwarfs():
+    """Scan this computer's local network(s) for DWARF telescopes. Returns {ip: name}."""
+    mine = set(local_ipv4_addresses())
+    candidates = {HOTSPOT_IP}
+    for ip in mine:
+        prefix = ip.rsplit(".", 1)[0]
+        candidates.update(f"{prefix}.{i}" for i in range(1, 255))
+    candidates -= mine
+    candidates = sorted(candidates, key=lambda a: tuple(int(p) for p in a.split(".")))
+
+    with ThreadPoolExecutor(max_workers=128) as pool:
+        hits = [ip for ip, ok in zip(candidates, pool.map(lambda a: port_open(a, CONTROL_PORT), candidates)) if ok]
+        names = list(pool.map(guess_model, hits))
+    return dict(zip(hits, names))
+
+
+# --------------------------------------------------------------------------- video
+
+class StreamReader(threading.Thread):
+    """Reads one RTSP stream in the background, keeps only the newest frame, reconnects by itself."""
+
+    def __init__(self, url):
+        super().__init__(daemon=True)
+        self.url = url
+        self.state = "connecting"      # connecting | live | waiting
+        self.frame = None
+        self.frame_id = 0
+        self.failures = 0
+        self._halt = threading.Event()
+        self._lock = threading.Lock()
+
+    def stop(self):
+        self._halt.set()
+
+    def latest(self):
+        with self._lock:
+            return self.frame, self.frame_id
+
+    def run(self):
+        attempt = 0
+        while not self._halt.is_set():
+            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = TRANSPORT_OPTIONS[attempt % len(TRANSPORT_OPTIONS)]
+            attempt += 1
+            try:
+                cap = cv2.VideoCapture(self.url, cv2.CAP_FFMPEG,
+                                       [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 6000,
+                                        cv2.CAP_PROP_READ_TIMEOUT_MSEC, 6000])
+            except Exception:
+                cap = None
+            if cap is None or not cap.isOpened():
+                if cap is not None:
+                    cap.release()
+                self.failures += 1
+                self.state = "waiting"
+                self._halt.wait(2.5)
+                continue
+
+            got_any = False
+            while not self._halt.is_set():
+                ok, img = cap.read()
+                if not ok or img is None:
+                    break
+                got_any = True
+                attempt -= attempt % len(TRANSPORT_OPTIONS)  # keep the transport that works
+                with self._lock:
+                    self.frame = img
+                    self.frame_id += 1
+                self.state = "live"
+                self.failures = 0
+            cap.release()
+            if not got_any:
+                self.failures += 1
+            if not self._halt.is_set():
+                self.state = "waiting"
+                self._halt.wait(1.5)
+
+
+class StatusPoller(threading.Thread):
+    """Every STATUS_INTERVAL seconds: a short, read-only visit to the telescope for its status."""
+
+    def __init__(self, ip, events):
+        super().__init__(daemon=True)
+        self.ip, self.events = ip, events
+        self._halt = threading.Event()
+
+    def stop(self):
+        self._halt.set()
+
+    def run(self):
+        while not self._halt.is_set():
+            try:
+                result = dst.fetch_status(self.ip)
+            except ds.ScheduleError as e:
+                result = e
+            except Exception as e:
+                result = ds.ScheduleError(str(e))
+            if self._halt.is_set():
+                break
+            self.events.put(("status", (self.ip, result, time.time())))
+            busy = isinstance(result, ds.TelescopeBusy)
+            self._halt.wait(STATUS_INTERVAL * (2 if busy else 1))
+
+
+# --------------------------------------------------------------------------- space background
+
+def make_space_background(w, h):
+    """Procedural starfield with soft nebula clouds. Looks the same at any window size."""
+    w, h = max(int(w), 2), max(int(h), 2)
+    rng = np.random.default_rng(20261208)
+
+    ny = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+    nx = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
+    img = np.zeros((h, w, 3), np.float32)
+    img[..., 0] = 3 + 5 * ny
+    img[..., 1] = 4 + 7 * ny
+    img[..., 2] = 12 + 20 * ny
+
+    def noise(gh, gw, seed):
+        small = np.random.default_rng(seed).random((gh, gw)).astype(np.float32)
+        return cv2.resize(small, (w, h), interpolation=cv2.INTER_CUBIC)
+
+    texture = np.clip(0.55 * noise(9, 16, 1) + 0.45 * noise(24, 42, 2), 0, 1)
+    aspect = w / h
+    nebulae = [
+        (0.15, 0.28, 0.24, (110, 35, 140)),   # violet
+        (0.85, 0.72, 0.28, (25, 80, 150)),    # blue
+        (0.62, 0.12, 0.17, (150, 45, 60)),    # hydrogen red
+        (0.32, 0.88, 0.20, (25, 105, 115)),   # teal
+    ]
+    for cx, cy, r, col in nebulae:
+        d2 = ((nx - cx) * aspect) ** 2 + (ny - cy) ** 2
+        cloud = np.exp(-d2 / (2 * r * r)) * (0.25 + 0.75 * texture)
+        for c in range(3):
+            img[..., c] += cloud * col[c] * 0.5
+
+    # faint stars
+    n = 2600
+    sx = (rng.random(n) * w).astype(int)
+    sy = (rng.random(n) * h).astype(int)
+    bright = (rng.random(n) ** 3) * 190 + 35
+    tint = rng.random(n)
+    colors = np.stack([
+        np.where(tint < 0.2, 0.80, 1.0),
+        np.where(tint < 0.2, 0.88, np.where(tint > 0.85, 0.92, 1.0)),
+        np.where(tint > 0.85, 0.75, 1.0),
+    ], axis=1)
+    np.add.at(img, (sy, sx), bright[:, None] * colors)
+
+    # brighter stars with a soft glow
+    glow = np.zeros_like(img)
+    m = 45
+    bx = (rng.random(m) * w).astype(int)
+    by = (rng.random(m) * h).astype(int)
+    for x, y in zip(bx, by):
+        rad = int(rng.integers(2, 5))
+        col = (210, 220, 255) if rng.random() > 0.3 else (255, 230, 190)
+        cv2.circle(glow, (int(x), int(y)), rad, col, -1)
+    glow = cv2.GaussianBlur(glow, (0, 0), 3.0)
+    img += glow * 0.8
+    for x, y in zip(bx, by):
+        cv2.circle(img, (int(x), int(y)), 1, (255, 255, 255), -1)
+
+    return Image.fromarray(np.clip(img, 0, 255).astype(np.uint8))
+
+
+# --------------------------------------------------------------------------- the app
+
+class App(ControlUI):
+    def __init__(self, root):
+        self.root = root
+        root.title(APP_NAME)
+        root.geometry("1180x800")
+        root.minsize(900, 640)
+        root.configure(bg="black")
+        try:
+            root.iconbitmap(resource_path("app_icon.ico"))
+        except Exception:
+            pass
+
+        self.canvas = tk.Canvas(root, highlightthickness=0, bd=0, bg="#03040a")
+        self.canvas.pack(fill="both", expand=True)
+        self.bg_item = self.canvas.create_image(0, 0, anchor="nw")
+        self.bg_photo = None
+        self.footer_item = self.canvas.create_text(0, 0, text=COPYRIGHT, fill=C_DIM, font=(FONT, 9))
+        try:
+            self.logo_src = Image.open(resource_path("logo.png")).convert("RGBA")
+        except Exception:
+            self.logo_src = None
+        self._logo_cache = {}
+        self._bg_job = None
+        self._bg_size = (0, 0)
+
+        self.items = []
+        self.widgets = []
+        self.layout = lambda: None
+
+        self.settings = load_settings()
+        self.settings.setdefault("cameras", {})
+        self.cameras = dict(self.settings["cameras"])   # ip -> name
+        self.scanning = False
+        self.events = queue.Queue()
+
+        self.reader = None
+        self.poller = None
+        self.control = None            # ControlSession while Full Control is on
+        self.control_ip = None
+        self._panel = None
+        self._sensors = None
+        self._drive_angle = None
+        self._drive_job = None
+        self._drive_speed = 0.45
+        self._keys = set()
+        self.target = None
+        self.icon_path = resource_path("app_icon.ico")
+        self.StatusPollerClass = StatusPoller
+        self.sensor_cache = {}      # ip -> {"data", "time", "error", "progress"}
+        self.lens = "tele"
+        self.current_ip = None
+        self.video_photo = None
+        self.last_frame_id = -1
+        self.fullscreen = False
+
+        self.canvas.bind("<Configure>", self._on_resize)
+        root.bind("<Escape>", lambda e: self.set_fullscreen(False))
+        root.bind("<F11>", lambda e: self.set_fullscreen(not self.fullscreen))
+        for key in ("Up", "Down", "Left", "Right"):
+            root.bind(f"<KeyPress-{key}>", lambda e: self.on_key(e, True))
+            root.bind(f"<KeyRelease-{key}>", lambda e: self.on_key(e, False))
+        root.protocol("WM_DELETE_WINDOW", self.quit)
+
+        self.show_home()
+        self.start_scan()
+        self._pump()
+        root.after(500, self.maybe_welcome)
+
+    def save(self):
+        save_settings(self.settings)
+
+    def pictures_folder(self):
+        return pictures_folder()
+
+    # ----- generic canvas helpers
+
+    def size(self):
+        return max(self.canvas.winfo_width(), 2), max(self.canvas.winfo_height(), 2)
+
+    def clear_screen(self):
+        self.stop_stream()
+        if self.poller:
+            self.poller.stop()
+            self.poller = None
+        self.drive_stop()
+        self._sensors = None
+        self._panel = None
+        for item in self.items:
+            self.canvas.delete(item)
+        for w in self.widgets:
+            w.destroy()
+        self.items, self.widgets = [], []
+        self.layout = lambda: None
+        self.on_scan_done = None
+        self.on_schedule_done = None
+        self._tick_gen = getattr(self, "_tick_gen", 0) + 1
+
+    def add_text(self, text, size=14, color=C_TEXT, bold=False, width=None, justify="center", anchor="center"):
+        font = (FONT, size, "bold" if bold else "normal")
+        item = self.canvas.create_text(0, 0, text=text, fill=color, font=font, anchor=anchor,
+                                       justify=justify, width=width or 0)
+        self.items.append(item)
+        return item
+
+    def add_button(self, text, command, size=14, kind="normal", width=None, padx=22, pady=10):
+        bg, hover = {
+            "normal": (C_BTN, C_BTN_HOVER),
+            "accent": (C_ACCENT, C_ACCENT_HOVER),
+            "card": (C_CARD, C_CARD_HOVER),
+        }[kind]
+        fg = "#1a1205" if kind == "accent" else C_TEXT
+        b = tk.Button(self.canvas, text=text, command=command, font=(FONT, size, "bold"),
+                      bg=bg, fg=fg, activebackground=hover, activeforeground=fg,
+                      relief="flat", bd=0, padx=padx, pady=pady, cursor="hand2",
+                      highlightthickness=0)
+        if width:
+            b.configure(width=width)
+        b._colors = (bg, hover)
+        b.bind("<Enter>", lambda e: b.configure(bg=b._colors[1]))
+        b.bind("<Leave>", lambda e: b.configure(bg=b._colors[0]))
+        item = self.canvas.create_window(0, 0, window=b)
+        self.items.append(item)
+        self.widgets.append(b)
+        return b, item
+
+    def set_button_kind(self, button, kind):
+        bg, hover = {"normal": (C_BTN, C_BTN_HOVER), "accent": (C_ACCENT, C_ACCENT_HOVER)}[kind]
+        fg = "#1a1205" if kind == "accent" else C_TEXT
+        button._colors = (bg, hover)
+        button.configure(bg=bg, fg=fg, activebackground=hover, activeforeground=fg)
+
+    def toast(self, message, seconds=3.5):
+        w, h = self.size()
+        item = self.canvas.create_text(w / 2, h - 132, text=message, fill=C_ACCENT_HOVER,
+                                       font=(FONT, 13, "bold"))
+        self.root.after(int(seconds * 1000), lambda: self.canvas.delete(item))
+
+    # ----- background
+
+    def logo_image(self, max_w, max_h):
+        """SaltyPogue logo scaled to fit, cached per size."""
+        if self.logo_src is None:
+            return None
+        key = (int(max_w), int(max_h))
+        if key not in self._logo_cache:
+            img = self.logo_src.copy()
+            img.thumbnail((max(key[0], 10), max(key[1], 10)), Image.LANCZOS)
+            self._logo_cache = {key: ImageTk.PhotoImage(img)}
+        return self._logo_cache[key]
+
+    def _on_resize(self, event):
+        w, h = self.size()
+        self.canvas.coords(self.footer_item, w / 2, h - 12)
+        self.canvas.tag_raise(self.footer_item)
+        self.layout()
+        if self._bg_job:
+            self.root.after_cancel(self._bg_job)
+        self._bg_job = self.root.after(120, self._redraw_background)
+
+    def _redraw_background(self):
+        self._bg_job = None
+        w, h = self.size()
+        if (w, h) == self._bg_size:
+            return
+        self._bg_size = (w, h)
+        self.bg_photo = ImageTk.PhotoImage(make_space_background(w, h))
+        self.canvas.itemconfigure(self.bg_item, image=self.bg_photo)
+        self.canvas.tag_lower(self.bg_item)
+
+    # ----- event pump (lets background threads talk to the window safely)
+
+    def _pump(self):
+        try:
+            while True:
+                kind, data = self.events.get_nowait()
+                if kind == "scan_done":
+                    self.scanning = False
+                    for ip, name in data.items():
+                        if ip not in self.cameras or self.cameras[ip] == "DWARF Telescope":
+                            self.cameras[ip] = name
+                    self._found_now = set(data)
+                    if getattr(self, "on_scan_done", None):
+                        self.on_scan_done()
+                elif kind == "status":
+                    if not self.in_control(data[0]):
+                        self._on_status(*data)
+                elif kind == "bg":
+                    callback, result = data
+                    if callback:
+                        try:
+                            callback(result)
+                        except tk.TclError:
+                            pass        # its window was closed meanwhile
+                elif kind == "control":
+                    self.on_control_event(*data)
+                elif kind == "schedule_done":
+                    if getattr(self, "on_schedule_done", None):
+                        self.on_schedule_done(*data)
+        except queue.Empty:
+            pass
+        self.root.after(100, self._pump)
+
+    def start_scan(self):
+        if self.scanning:
+            return
+        self.scanning = True
+
+        def work():
+            try:
+                found = find_dwarfs()
+            except Exception:
+                found = {}
+            self.events.put(("scan_done", found))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    # ----- home screen
+
+    def show_home(self):
+        if self.control:
+            self.release_control()
+        self.clear_screen()
+        self.root.title(APP_NAME)
+        logo = self.canvas.create_image(0, 0, anchor="center")
+        self.items.append(logo)
+        title = self.add_text(APP_NAME, 34, bold=True)
+        sub = self.add_text("Watch your DWARF telescope's live view on this computer", 15, C_DIM)
+        status = self.add_text("", 16, C_TEXT)
+        tip = self.add_text(
+            "Before you start:  1) Put your DWARF on your home Wi-Fi (DWARFLAB app > Settings > STA mode).   "
+            "2) Open the DWARFLAB app and tap LIVE.",
+            11, C_DIM, width=760)
+        search_btn, search_item = self.add_button("Search Again", self._rescan, 13)
+        manual_btn, manual_item = self.add_button("Type in an Address", self.ask_address, 13)
+        help_btn, help_item = self.add_button("Help", self.show_help, 13)
+        set_btn, set_item = self.add_button("Settings", lambda: self.open_settings(), 13)
+
+        cards = []   # list of (button, item)
+
+        def rebuild_cards():
+            for b, item in cards:
+                self.canvas.delete(item)
+                b.destroy()
+                if item in self.items:
+                    self.items.remove(item)
+                if b in self.widgets:
+                    self.widgets.remove(b)
+            cards.clear()
+            found_now = getattr(self, "_found_now", set())
+            for ip, name in sorted(self.cameras.items()):
+                label = f"{name}\n{ip}"
+                if ip not in found_now and not self.scanning:
+                    label += "\n(Currently Offline)"
+                b, item = self.add_button(label, lambda i=ip: self.show_viewer(i), 15,
+                                          kind="card", width=18, pady=18)
+                cards.append((b, item))
+            if self.scanning:
+                self.canvas.itemconfigure(status, text="Looking for telescopes on your Wi-Fi...")
+            elif self.cameras:
+                self.canvas.itemconfigure(status, text="Click a telescope to watch its live view")
+            else:
+                self.canvas.itemconfigure(
+                    status,
+                    text="No telescopes found.\nMake sure the DWARF is on and connected to the same Wi-Fi as this "
+                         "computer, then click Search Again.\nYou can also type in the address shown in the "
+                         "DWARFLAB app.")
+            search_btn.configure(state="disabled" if self.scanning else "normal")
+            layout()
+
+        def layout():
+            w, h = self.size()
+            photo = self.logo_image(w * 0.5, min(0.22 * h, 180))
+            if photo:
+                self.canvas.itemconfigure(logo, image=photo)
+            self.canvas.coords(logo, w / 2, h * 0.13)
+            self.canvas.coords(title, w / 2, h * 0.285)
+            self.canvas.coords(sub, w / 2, h * 0.285 + 44)
+            self.canvas.coords(status, w / 2, h * 0.42)
+            self.canvas.itemconfigure(tip, width=min(w - 80, 900))
+            # cards in rows of up to 4
+            per_row = max(1, min(4, int((w - 80) // 260)))
+            for idx, (b, item) in enumerate(cards):
+                row, col = divmod(idx, per_row)
+                in_row = min(per_row, len(cards) - row * per_row)
+                x = w / 2 + (col - (in_row - 1) / 2) * 260
+                y = h * 0.59 + row * 150
+                self.canvas.coords(item, x, y)
+            self.canvas.coords(search_item, w / 2 - 300, h - 112)
+            self.canvas.coords(manual_item, w / 2 - 60, h - 112)
+            self.canvas.coords(set_item, w / 2 + 140, h - 112)
+            self.canvas.coords(help_item, w / 2 + 265, h - 112)
+            self.canvas.coords(tip, w / 2, h - 62)
+
+        self.layout = layout
+        self.on_scan_done = rebuild_cards
+        rebuild_cards()
+
+    def _rescan(self):
+        self.start_scan()
+        if getattr(self, "on_scan_done", None):
+            self.on_scan_done()
+
+    # ----- dialogs
+
+    def _dialog(self, title, width=520, height=300):
+        d = tk.Toplevel(self.root)
+        d.title(title)
+        d.configure(bg=C_PANEL)
+        d.resizable(False, False)
+        d.transient(self.root)
+        try:
+            d.iconbitmap(resource_path("app_icon.ico"))
+        except Exception:
+            pass
+        self.root.update_idletasks()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - width) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - height) // 2
+        d.geometry(f"{width}x{height}+{max(x, 0)}+{max(y, 0)}")
+        d.grab_set()
+        return d
+
+    def ask_address(self):
+        d = self._dialog("Type in an Address", 540, 290)
+        tk.Label(d, text="Telescope address", font=(FONT, 16, "bold"), bg=C_PANEL, fg=C_TEXT).pack(pady=(22, 4))
+        tk.Label(d, text="Find it in the DWARFLAB app under Settings > STA mode / IP address.\n"
+                         "It looks like 192.168.1.42",
+                 font=(FONT, 11), bg=C_PANEL, fg=C_DIM).pack()
+        entry = tk.Entry(d, font=(FONT, 18), justify="center", width=18, bg="#16213d", fg=C_TEXT,
+                         insertbackground=C_TEXT, relief="flat")
+        entry.pack(pady=14, ipady=6)
+        entry.focus_set()
+        error = tk.Label(d, text="", font=(FONT, 11, "bold"), bg=C_PANEL, fg=C_LIVE)
+        error.pack()
+
+        def go(event=None):
+            ip = clean_address(entry.get())
+            if not ip:
+                error.configure(text="That doesn't look like an address. Example: 192.168.1.42")
+                return
+            if ip not in self.cameras:
+                self.cameras[ip] = "DWARF Telescope"
+            self.settings["cameras"][ip] = self.cameras[ip]
+            save_settings(self.settings)
+            d.destroy()
+            self.show_viewer(ip)
+
+        row = tk.Frame(d, bg=C_PANEL)
+        row.pack(pady=10)
+        for text, cmd, bg in (("Connect", go, C_ACCENT), ("Cancel", d.destroy, C_BTN)):
+            tk.Button(row, text=text, command=cmd, font=(FONT, 13, "bold"), bg=bg,
+                      fg="#1a1205" if bg == C_ACCENT else C_TEXT, relief="flat", bd=0,
+                      padx=24, pady=8, cursor="hand2").pack(side="left", padx=8)
+        entry.bind("<Return>", go)
+
+    def show_help(self):
+        d = self._dialog("Help", 720, 780)
+        text = (
+            "GETTING A PICTURE\n"
+            "1.  Turn on your DWARF and connect it to your home Wi-Fi.\n"
+            "     In the DWARFLAB app this is called STA mode.\n"
+            "2.  Make sure this computer is on the same Wi-Fi.\n"
+            "3.  In the DWARFLAB app, tap LIVE so the camera view is showing.\n"
+            "     The telescope only sends a picture while LIVE is open.\n"
+            "4.  In this window, click your telescope.\n\n"
+            "BUTTONS\n"
+            "Telephoto / Wide Angle  -  switch between the two lenses.\n"
+            "Save Picture  -  saves what you see to Pictures > Deep Sky Dwarf.\n"
+            "Full Screen  -  fills the screen. Press Esc to go back.\n"
+            "Watch Only / Full Control  -  Full Control lets this PC drive the telescope\n"
+            "     (Drive, GoTo, Shoot tabs and schedule editing); the phone app is locked out\n"
+            "     while it's on. Switch back to Watch Only to hand control back.\n"
+            "Schedules  -  view, create and edit the shooting schedules on the telescope.\n"
+            "Gallery  -  browse and save the astro photos stored on the telescope.\n"
+            "Status panel (right)  -  battery, storage left, temperature and capture\n"
+            "     progress, checked every 30 seconds. It pauses while the DWARFLAB app\n"
+            "     is connected, because the telescope only answers one app at a time.\n"
+            "     (Close the DWARFLAB app first if it says the telescope is busy.)\n\n"
+            "NOT WORKING?\n"
+            "*  Telescope not found: click 'Type in an Address' and enter the\n"
+            "    IP address shown in the DWARFLAB app.\n"
+            "*  Found but no picture: open LIVE in the DWARFLAB app and wait a\n"
+            "    few seconds. This window keeps trying on its own.\n"
+            "*  No home Wi-Fi? Connect this computer to the DWARF's own Wi-Fi\n"
+            "    network instead. It will appear at 192.168.88.1.\n\n"
+            f"{APP_NAME} {APP_VERSION}  -  {COPYRIGHT}\n"
+            "Unofficial tool, not made by or affiliated with DWARFLAB."
+        )
+        tk.Label(d, text=text, font=(FONT, 11), bg=C_PANEL, fg=C_TEXT, justify="left").pack(padx=26, pady=(20, 10))
+        tk.Button(d, text="Close", command=d.destroy, font=(FONT, 13, "bold"), bg=C_ACCENT, fg="#1a1205",
+                  relief="flat", bd=0, padx=26, pady=8, cursor="hand2").pack(pady=6)
+
+    # ----- viewer screen
+
+    def show_viewer(self, ip):
+        self.clear_screen()
+        self.current_ip = ip
+        name = self.cameras.get(ip, "DWARF Telescope")
+        self.root.title(f"{APP_NAME}  -  {name} ({ip})")
+        self.settings["cameras"][ip] = name
+        self.settings["last"] = ip
+        save_settings(self.settings)
+
+        back_btn, back_item = self.add_button("←  Back", self.show_home, 12, padx=16, pady=6)
+        title = self.add_text(f"{name}   ·   {ip}", 15, C_TEXT, bold=True)
+        live = self.add_text("", 13, C_DIM, bold=True)
+        sched_btn, sched_item = self.add_button("Schedules", lambda: self.show_schedule(ip), 12, padx=16, pady=6)
+        gal_btn, gal_item = self.add_button("Gallery", lambda: self.show_gallery(ip), 12, padx=16, pady=6)
+
+        self.video_item = self.canvas.create_image(0, 0, anchor="center")
+        self.items.append(self.video_item)
+        frame_box = self.canvas.create_rectangle(0, 0, 0, 0, outline="#2a3b66", width=1)
+        self.items.append(frame_box)
+        message = self.add_text("", 15, C_TEXT, width=640)
+
+        tele_btn, tele_item = self.add_button("Telephoto", lambda: self.switch_lens("tele"), 14, width=13)
+        wide_btn, wide_item = self.add_button("Wide Angle", lambda: self.switch_lens("wide"), 14, width=13)
+        snap_btn, snap_item = self.add_button("Save Picture", self.save_picture, 14, width=13)
+        full_btn, full_item = self.add_button("Full Screen", lambda: self.set_fullscreen(not self.fullscreen),
+                                              14, width=13)
+        self._full_btn = full_btn
+        self._lens_buttons = {"tele": tele_btn, "wide": wide_btn}
+        self._viewer = {"live": live, "message": message, "box": frame_box}
+        self._tick_gen = getattr(self, "_tick_gen", 0) + 1
+
+        # --- sensor panel (battery, storage, temperature, capture)
+        sn = {"ip": ip, "last_age_draw": 0}
+        sn["panel"] = self.canvas.create_rectangle(0, 0, 0, 0, fill=C_PANEL, outline="#2a3b66")
+        self.items.append(sn["panel"])
+        for key, label in (("battery", "Battery"), ("storage", "Storage"),
+                           ("temp", "Temperature"), ("capture", "Capture")):
+            sn[key] = {
+                "label": self.add_text(label, 11, C_DIM, bold=True, anchor="w"),
+                "value": self.add_text("--", 15, C_TEXT, bold=True, anchor="e"),
+                "track": self.canvas.create_rectangle(0, 0, 0, 0, fill="#1a2747", outline=""),
+                "fill": self.canvas.create_rectangle(0, 0, 0, 0, fill="#5aa9ff", outline=""),
+                "sub": self.add_text("Waiting for the first reading...", 10, C_DIM, anchor="w"),
+                "frac": 0.0, "base": label,
+            }
+            self.items += [sn[key]["track"], sn[key]["fill"]]
+        # battery is drawn as a battery: outlined body + terminal nub
+        self.canvas.itemconfigure(sn["battery"]["track"], fill="", outline=C_TEXT, width=2)
+        sn["nub"] = self.canvas.create_rectangle(0, 0, 0, 0, fill=C_TEXT, outline="")
+        self.items.append(sn["nub"])
+        sn["updated"] = self.add_text("Checking the telescope...", 9, C_DIM, anchor="w", width=SIDE_W - 30)
+        self._sensors = sn
+
+        self.build_panel(ip)
+
+        def layout_sensors(w, h, top, bottom):
+            x0, x1 = w - 20 - SIDE_W, w - 20
+            self.canvas.coords(sn["panel"], x0, top, x1, bottom)
+            ctop, cbottom = self.layout_panel(x0, top, x1, bottom)
+            bh = (cbottom - ctop - 34) / 4
+            for i, key in enumerate(("battery", "storage", "temp", "capture")):
+                s_ = sn[key]
+                y0 = ctop + 4 + i * bh
+                self.canvas.coords(s_["label"], x0 + 16, y0 + 10)
+                self.canvas.coords(s_["value"], x1 - 16, y0 + 10)
+                bx0, bx1 = x0 + 16, x1 - 16
+                by0, by1 = y0 + 26, y0 + 38
+                if key == "battery":
+                    bx1 -= 8
+                    by0, by1 = y0 + 24, y0 + 40
+                    self.canvas.coords(sn["nub"], bx1, by0 + 4, bx1 + 6, by1 - 4)
+                s_["box"] = (bx0, by0, bx1, by1)
+                self.canvas.coords(s_["track"], bx0, by0, bx1, by1)
+                self.canvas.coords(s_["sub"], x0 + 16, y0 + 54)
+                self.canvas.itemconfigure(s_["sub"], width=SIDE_W - 30)
+                self._draw_bar(s_)
+            self.canvas.coords(sn["updated"], x0 + 16, bottom - 18)
+
+        def layout():
+            w, h = self.size()
+            self.canvas.coords(back_item, 70, 32)
+            self.canvas.coords(title, w / 2, 32)
+            self.canvas.coords(live, w - 70, 32)
+            self.canvas.coords(sched_item, w - 200, 32)
+            self.canvas.coords(gal_item, w - 320, 32)
+            top, bottom = 64, h - 108
+            vx1 = w - 20 - SIDE_W - 16
+            self._video_area = (20, top, vx1, bottom)
+            self.canvas.coords(frame_box, 20, top, vx1, bottom)
+            self.canvas.coords(self.video_item, (20 + vx1) / 2, (top + bottom) / 2)
+            self.canvas.coords(message, (20 + vx1) / 2, (top + bottom) / 2)
+            self.canvas.itemconfigure(message, width=max(vx1 - 80, 200))
+            layout_sensors(w, h, top, bottom)
+            y = h - 62
+            gap = 210
+            for i, item in enumerate((tele_item, wide_item, snap_item, full_item)):
+                self.canvas.coords(item, w / 2 + (i - 1.5) * gap, y)
+            self.last_frame_id = -1   # force redraw at new size
+
+        self.layout = layout
+        layout()
+        self.switch_lens(self.lens)
+        if ip in self.sensor_cache:
+            self._render_sensors()
+        if self.in_control(ip):
+            self._on_status(ip, dict(self.control.state), time.time())
+        else:
+            self.poller = StatusPoller(ip, self.events)
+            self.poller.start()
+        self._tick(self._tick_gen)
+
+    # ----- sensors
+
+    def _draw_bar(self, s_):
+        if "box" not in s_:
+            return
+        bx0, by0, bx1, by1 = s_["box"]
+        inset = 3 if s_ is (self._sensors or {}).get("battery") else 0
+        frac = max(0.0, min(1.0, s_["frac"]))
+        x_end = bx0 + inset + (bx1 - bx0 - 2 * inset) * frac
+        if frac <= 0:
+            self.canvas.itemconfigure(s_["fill"], state="hidden")
+        else:
+            self.canvas.itemconfigure(s_["fill"], state="normal")
+            self.canvas.coords(s_["fill"], bx0 + inset, by0 + inset, x_end, by1 - inset)
+
+    def _set_sensor(self, key, value, sub, frac, color, label=None):
+        s_ = self._sensors[key]
+        self.canvas.itemconfigure(s_["value"], text=value)
+        self.canvas.itemconfigure(s_["sub"], text=sub)
+        self.canvas.itemconfigure(s_["label"], text=label or s_["base"])
+        self.canvas.itemconfigure(s_["fill"], fill=color)
+        s_["frac"] = frac
+        self._draw_bar(s_)
+
+    def _on_status(self, ip, result, when):
+        entry = self.sensor_cache.setdefault(ip, {"data": {}, "time": None, "error": None, "progress": None})
+        if isinstance(result, Exception):
+            entry["error"] = result
+        else:
+            entry["error"] = None
+            entry["data"] = result
+            entry["time"] = when
+            if result.get("progress"):
+                entry["progress"] = result["progress"]
+            elif not result.get("capturing"):
+                entry["progress"] = None
+        if self._sensors and self._sensors["ip"] == ip:
+            self._render_sensors()
+
+    def _render_sensors(self):
+        sn = self._sensors
+        entry = self.sensor_cache.get(sn["ip"])
+        if not entry:
+            return
+        d = entry["data"] or {}
+        green, yellow, red, blue, grey = "#5cd67a", "#f2c14e", "#ff5c5c", "#5aa9ff", "#56607a"
+
+        # battery
+        b = d.get("battery")
+        if b is None:
+            self._set_sensor("battery", "--", "Not reported yet", 0, grey)
+        else:
+            col = green if b > 50 else yellow if b > 20 else red
+            self._set_sensor("battery", f"{b}%", "Charging" if d.get("charging") else "On battery", b / 100, col)
+
+        # storage
+        free, total = d.get("storage_free"), d.get("storage_total")
+        if not total:
+            self._set_sensor("storage", "--", "Not reported yet", 0, grey)
+        else:
+            used = max(0.0, min(1.0, 1 - free / total))
+            col = blue if used < 0.75 else yellow if used < 0.9 else red
+            free_txt = f"{free:.1f}" if free < 10 else f"{free:.0f}"
+            self._set_sensor("storage", f"{free_txt} GB free",
+                             f"of {total:.0f} GB   \u00b7   {used * 100:.0f}% used", used, col)
+
+        # temperature
+        tc = d.get("temp_c", d.get("sensor_temp_c"))
+        if tc is None:
+            self._set_sensor("temp", "--", "Not reported yet", 0, grey)
+        else:
+            tf = tc * 9 / 5 + 32
+            col = blue if tc < 10 else green if tc < 40 else yellow if tc < 50 else red
+            sub = f"{tc}\u00b0C"
+            if "temp_c" in d and "sensor_temp_c" in d:
+                sub += f"   \u00b7   camera sensor {d['sensor_temp_c']}\u00b0C"
+            self._set_sensor("temp", f"{tf:.0f}\u00b0F", sub, (tc + 10) / 70, col)
+
+        # capture
+        p = entry.get("progress")
+        if p:
+            age = time.time() - p["at"]
+            ago = f"   \u00b7   {int(age // 60)} min ago" if age > 120 else ""
+            target = (p.get("target") or "").strip()
+            label = "Capture" + (f"  \u00b7  {target[:20]}" if target else "")
+            if p["total"] > 0:
+                frac = p["current"] / p["total"]
+                self._set_sensor("capture", f"{frac * 100:.0f}%",
+                                 f"{p['current']} / {p['total']} frames   \u00b7   {p['stacked']} stacked{ago}",
+                                 frac, yellow, label)
+            else:
+                self._set_sensor("capture", f"{p['current']} frames", f"{p['stacked']} stacked{ago}",
+                                 1.0, "#3a4a6e", label)
+        elif d.get("capturing"):
+            self._set_sensor("capture", "Capturing", "Frame count appears after the next frame", 1.0, "#3a4a6e")
+        elif entry["time"]:
+            self._set_sensor("capture", "Idle", "Not capturing right now", 0, grey)
+        self._render_sensor_age(force=True)
+
+    def _render_sensor_age(self, force=False):
+        sn = self._sensors
+        if not sn:
+            return
+        now = time.time()
+        if not force and now - sn["last_age_draw"] < 1:
+            return
+        sn["last_age_draw"] = now
+        entry = self.sensor_cache.get(sn["ip"])
+        if not entry:
+            return
+        err = entry.get("error")
+        when = entry.get("time")
+        ago = ""
+        if when:
+            secs = int(now - when)
+            ago = f"{secs} s ago" if secs < 90 else f"{secs // 60} min ago"
+        if self.in_control(sn["ip"]):
+            text, col = "Live updates  \u00b7  Full Control is on", C_GOOD
+        elif isinstance(err, ds.TelescopeBusy):
+            text, col = "Paused: the DWARFLAB app is connected." + (f"  Last reading {ago}." if ago else ""), C_ACCENT_HOVER
+        elif err:
+            text, col = f"{err}." + (f"  Last reading {ago}." if ago else ""), "#ff8a8a"
+        else:
+            text, col = f"Updated {ago}  \u00b7  checks every {STATUS_INTERVAL} s", C_DIM
+        self.canvas.itemconfigure(sn["updated"], text=text, fill=col)
+
+    # ----- schedule screen
+
+    def show_schedule(self, ip):
+        self.clear_screen()
+        name = self.cameras.get(ip, "DWARF Telescope")
+        self.root.title(f"{APP_NAME}  -  Schedule  -  {name} ({ip})")
+
+        back_btn, back_item = self.add_button("\u2190  Back to Live View", lambda: self.show_viewer(ip), 12,
+                                              padx=16, pady=6)
+        title = self.add_text(f"Schedules   \u00b7   {name}", 18, C_TEXT, bold=True)
+        refresh_btn, refresh_item = self.add_button("Refresh", lambda: fetch(), 12, kind="accent", padx=18, pady=6)
+        new_btn, new_item = self.add_button("+ New Schedule", lambda: new_schedule(), 12, padx=16, pady=6)
+        status = self.add_text("", 12, C_DIM)
+        tip = self.add_text("Schedules run on the telescope by themselves. Creating, editing and deleting need "
+                            "Full Control." if not self.in_control(ip) else
+                            "Schedules run on the telescope by themselves, even after you close this program.",
+                            11, C_DIM)
+
+        def new_schedule():
+            if self.in_control(ip):
+                self.open_schedule_editor(ip, None, fetch)
+            else:
+                self.take_control(ip, then=lambda: self.show_schedule(ip))
+
+        panel = tk.Frame(self.canvas, bg=C_PANEL, highlightthickness=1, highlightbackground="#2a3b66")
+        text = tk.Text(panel, bg=C_PANEL, fg=C_TEXT, relief="flat", bd=0, wrap="word", padx=24, pady=18,
+                       font=(FONT, 12), cursor="arrow", highlightthickness=0, spacing1=2, spacing3=2)
+        bar = tk.Scrollbar(panel, command=text.yview)
+        text.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        text.pack(side="left", fill="both", expand=True)
+        panel_item = self.canvas.create_window(0, 0, window=panel, anchor="nw")
+        self.items.append(panel_item)
+        self.widgets.append(panel)
+
+        text.tag_configure("h1", font=(FONT, 16, "bold"), foreground=C_TEXT, spacing1=10)
+        text.tag_configure("meta", font=(FONT, 11), foreground=C_DIM)
+        text.tag_configure("target", font=(FONT, 13, "bold"), foreground=C_TEXT, lmargin1=24, lmargin2=24,
+                           spacing1=8)
+        text.tag_configure("detail", font=(FONT, 11), foreground=C_DIM, lmargin1=48, lmargin2=48)
+        text.tag_configure("big", font=(FONT, 15), foreground=C_TEXT, justify="center", spacing1=40)
+        text.tag_configure("rule", font=(FONT, 4), foreground="#2a3b66")
+        for kind, color in (("planned", "#8fb8ff"), ("active", "#ffd166"), ("done", "#7ddc8a"),
+                            ("expired", "#8a93a8"), ("failed", "#ff7070")):
+            text.tag_configure(kind, font=(FONT, 12, "bold"), foreground=color)
+
+        def show_message(msg):
+            text.configure(state="normal")
+            text.delete("1.0", "end")
+            text.insert("end", msg, "big")
+            text.configure(state="disabled")
+
+        def render(schedules):
+            text.configure(state="normal")
+            text.delete("1.0", "end")
+            if not schedules:
+                text.insert("end", "No schedules are saved on this telescope.\n\n"
+                                   "Click + New Schedule to plan a night of imaging.", "big")
+            for n, sch in enumerate(ds.sort_schedules(schedules)):
+                if n:
+                    text.insert("end", "\n" + "\u2500" * 400 + "\n", "rule")
+                label, kind = ds.SCHEDULE_STATE.get(sch["state"], ("Unknown", "planned"))
+                text.insert("end", (sch["name"] or "Untitled schedule") + "\n", "h1")
+                text.insert("end", label, kind)
+                extra = [ds.format_window(sch["start"], sch["end"])]
+                dur = ds.format_duration(sch["start"], sch["end"])
+                if dur:
+                    extra.append(dur)
+                result = ds.SCHEDULE_RESULT.get(sch["result"], "")
+                if result and sch["state"] in (3, 4):
+                    extra.append(result)
+                if sch["lock"]:
+                    extra.append("locked")
+                place = sch.get("params", {}).get("cityName")
+                if place:
+                    extra.append(str(place))
+                text.insert("end", "     " + "   \u00b7   ".join(extra), "meta")
+                self.schedule_actions(text, sch, ip, fetch)
+                text.insert("end", "\n")
+                if not sch["tasks"]:
+                    text.insert("end", "No targets in this schedule.\n", "detail")
+                for i, task in enumerate(sch["tasks"], 1):
+                    t_title, t_details, (t_label, t_kind) = ds.describe_task(task)
+                    text.insert("end", f"{i}.  {t_title}     ", "target")
+                    text.insert("end", t_label + "\n", t_kind)
+                    if t_details:
+                        text.insert("end", t_details + "\n", "detail")
+            text.configure(state="disabled")
+            count = len(schedules)
+            self.canvas.itemconfigure(
+                status, text=f"{count} schedule{'s' if count != 1 else ''} on the telescope   \u00b7   "
+                             f"checked at {datetime.now().strftime('%I:%M %p').lstrip('0')}")
+
+        def fetch():
+            refresh_btn.configure(state="disabled")
+            self.canvas.itemconfigure(status, text="Asking the telescope for its schedule...")
+            show_message("Reading the schedule from the telescope...")
+
+            def work():
+                try:
+                    result = self.control.get_schedules() if self.in_control(ip) else ds.fetch_schedules(ip)
+                except (ds.ScheduleError, dc_errors) as e:
+                    result = e
+                except Exception as e:      # never let a surprise kill the window
+                    result = ds.ScheduleError(f"Something unexpected went wrong: {e}")
+                self.events.put(("schedule_done", (ip, result)))
+
+            threading.Thread(target=work, daemon=True).start()
+
+        def done(for_ip, result):
+            if for_ip != ip or not refresh_btn.winfo_exists():
+                return
+            refresh_btn.configure(state="normal")
+            if isinstance(result, Exception):
+                show_message(str(result))
+                self.canvas.itemconfigure(status, text="Couldn't read the schedule")
+            else:
+                render(result)
+
+        def layout():
+            w, h = self.size()
+            self.canvas.coords(back_item, 110, 32)
+            self.canvas.coords(title, w / 2, 32)
+            self.canvas.coords(refresh_item, w - 70, 32)
+            self.canvas.coords(new_item, w - 210, 32)
+            self.canvas.coords(status, w / 2, 70)
+            self.canvas.coords(panel_item, 30, 92)
+            self.canvas.itemconfigure(panel_item, width=max(w - 60, 100), height=max(h - 92 - 76, 100))
+            self.canvas.coords(tip, w / 2, h - 46)
+
+        self.layout = layout
+        self.on_schedule_done = done
+        layout()
+        fetch()
+
+    def switch_lens(self, lens):
+        self.lens = lens
+        for key, btn in self._lens_buttons.items():
+            self.set_button_kind(btn, "accent" if key == lens else "normal")
+        self.stop_stream()
+        url = f"rtsp://{self.current_ip}:{RTSP_PORT}{LENSES[lens][1]}"
+        self.reader = StreamReader(url)
+        self.reader.start()
+        self.last_frame_id = -1
+        self.canvas.itemconfigure(self.video_item, state="hidden")
+
+    def stop_stream(self):
+        if self.reader:
+            self.reader.stop()
+            self.reader = None
+
+    def _tick(self, gen):
+        if gen != self._tick_gen or not self.reader:
+            return
+        reader = self.reader
+        v = self._viewer
+        lens_name = LENSES[self.lens][0]
+        self._render_sensor_age()
+
+        if reader.state == "live":
+            frame, fid = reader.latest()
+            if frame is not None and fid != self.last_frame_id:
+                self._draw_frame(frame)
+                self.last_frame_id = fid
+            self.canvas.itemconfigure(self.video_item, state="normal")
+            self.canvas.itemconfigure(v["message"], text="")
+            self.canvas.itemconfigure(v["live"], text="● LIVE", fill=C_LIVE)
+        else:
+            self.canvas.itemconfigure(self.video_item, state="hidden")
+            if reader.state == "connecting":
+                msg = f"Connecting to the {lens_name} camera..."
+            else:
+                msg = ("No live picture yet.\n\n"
+                       "On your phone or tablet, open the DWARFLAB app and tap LIVE.\n"
+                       "The picture will appear here by itself as soon as the telescope sends it.")
+                if reader.failures >= 4:
+                    msg += ("\n\nStill nothing? Check that the telescope and this computer are on the same Wi-Fi."
+                            + ("\nIf Telephoto works but Wide Angle doesn't, your model may only share "
+                               "the telephoto view." if self.lens == "wide" else ""))
+            self.canvas.itemconfigure(v["message"], text=msg)
+            self.canvas.itemconfigure(v["live"], text="Waiting...", fill=C_DIM)
+        self.root.after(30, self._tick, gen)
+
+    def _draw_frame(self, frame):
+        x0, y0, x1, y1 = self._video_area
+        aw, ah = max(x1 - x0 - 2, 10), max(y1 - y0 - 2, 10)
+        fh, fw = frame.shape[:2]
+        scale = min(aw / fw, ah / fh)
+        nw, nh = max(int(fw * scale), 1), max(int(fh * scale), 1)
+        interp = cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR
+        small = cv2.resize(frame, (nw, nh), interpolation=interp)
+        rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+        self.video_photo = ImageTk.PhotoImage(Image.fromarray(rgb))
+        self.canvas.itemconfigure(self.video_item, image=self.video_photo)
+
+    def save_picture(self):
+        if not self.reader:
+            return
+        frame, _ = self.reader.latest()
+        if frame is None or self.reader.state != "live":
+            self.toast("Nothing to save yet - wait for the live picture first.")
+            return
+        stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        path = pictures_folder() / f"DWARF_{self.lens}_{stamp}.png"
+        ok, data = cv2.imencode(".png", frame)
+        if ok:
+            path.write_bytes(data.tobytes())
+            self.toast(f"Saved to Pictures > Deep Sky Dwarf > {path.name}")
+        else:
+            self.toast("Sorry, the picture could not be saved.")
+
+    def set_fullscreen(self, on):
+        self.fullscreen = bool(on)
+        self.root.attributes("-fullscreen", self.fullscreen)
+        if getattr(self, "_full_btn", None) and self._full_btn.winfo_exists():
+            self._full_btn.configure(text="Exit Full Screen" if self.fullscreen else "Full Screen")
+
+    def quit(self):
+        self.stop_stream()
+        if self.control:
+            try:
+                self.control.close()
+            except Exception:
+                pass
+        self.root.destroy()
+
+
+def main():
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            pass
+    root = tk.Tk()
+    App(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,1337 @@
+"""
+Full Control screens for Deep Sky Dwarf: mode switch, control panel tabs (Drive / GoTo / Shoot),
+Atlas picker, schedule editor, gallery, settings and the first-run welcome guide.
+
+Mixed into the App class in dwarf_viewer.py (uses its canvas, event queue and helpers).
+"""
+
+import io
+import os
+import threading
+import time
+import tkinter as tk
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from PIL import Image, ImageTk
+
+import dwarf_album as dal
+import dwarf_atlas as da
+import dwarf_control as dc
+import dwarf_errors
+import dwarf_schedule as ds
+from theme import (FONT, C_TEXT, C_DIM, C_BTN, C_BTN_HOVER, C_ACCENT, C_ACCENT_HOVER, C_PANEL, C_FIELD,
+                   C_LINE, C_GOOD, C_WARN, C_BAD)
+
+TZ_BY_OFFSET = {-10: "Pacific/Honolulu", -9: "America/Anchorage", -8: "America/Los_Angeles", -7: "America/Denver",
+                -6: "America/Chicago", -5: "America/New_York", -4: "America/Halifax", -3: "America/Sao_Paulo",
+                0: "Europe/London", 1: "Europe/Paris", 2: "Europe/Athens", 3: "Europe/Moscow", 5.5: "Asia/Kolkata",
+                8: "Asia/Shanghai", 9: "Asia/Tokyo", 10: "Australia/Sydney", 12: "Pacific/Auckland"}
+TZ_CHOICES = ["America/New_York", "America/Chicago", "America/Denver", "America/Phoenix", "America/Los_Angeles",
+              "America/Anchorage", "Pacific/Honolulu", "America/Halifax", "Europe/London", "Europe/Paris",
+              "Europe/Berlin", "Asia/Tokyo", "Australia/Sydney"]
+
+FRIENDLY = {
+    -11511: "The telescope needs to be calibrated first. Use Calibrate on the GoTo tab.",
+    -11513: "Do a GoTo to a target first, then start the shoot.",
+    -11518: "Do a GoTo to a deep-sky target first, then start the shoot.",
+    -11504: "Calibration failed. Make sure the telescope is level, has a clear view of the sky, and it's dark.",
+    -11505: "GoTo failed. Check the sky is clear and the target is above the horizon.",
+    -11500: "The telescope couldn't recognise the stars (plate solving failed). Check for clouds or obstructions.",
+    -11529: "Too few stars visible. Check for clouds, or wait until it's darker.",
+}
+
+
+def guess_tz():
+    off = -time.timezone / 3600
+    return TZ_BY_OFFSET.get(off, "America/New_York")
+
+
+def fmt_time(dt):
+    return dt.strftime("%I:%M %p").lstrip("0")
+
+
+def parse_clock(text, day):
+    """'9:30 pm', '21:30', '930pm' on the given date -> datetime."""
+    t = text.strip().lower().replace(".", "").replace(" ", "")
+    ampm = None
+    if t.endswith(("am", "pm")):
+        ampm, t = t[-2:], t[:-2]
+    elif t.endswith(("a", "p")):
+        ampm, t = t[-1] + "m", t[:-1]
+    if ":" in t:
+        h, m = t.split(":", 1)
+    elif len(t) > 2:
+        h, m = t[:-2], t[-2:]
+    else:
+        h, m = t, "0"
+    h, m = int(h), int(m)
+    if ampm == "pm" and h < 12:
+        h += 12
+    if ampm == "am" and h == 12:
+        h = 0
+    if not (0 <= h < 24 and 0 <= m < 60):
+        raise ValueError("bad time")
+    return datetime(day.year, day.month, day.day, h, m)
+
+
+def round5(dt):
+    dt = dt.replace(second=0, microsecond=0)
+    return dt + timedelta(minutes=(5 - dt.minute % 5) % 5)
+
+
+class ControlUI:
+    # ------------------------------------------------------------------ small helpers
+
+    def run_bg(self, fn, done=None):
+        def work():
+            try:
+                res = fn()
+            except Exception as e:      # handed to `done`
+                res = e
+            self.events.put(("bg", (done, res)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def err_text(self, e):
+        msg = str(e)
+        for code, text in FRIENDLY.items():
+            if dwarf_errors.describe(code).lower() in msg.lower():
+                return text
+        return msg
+
+    def dialog(self, title, w, h, parent=None):
+        parent = parent or self.root
+        d = tk.Toplevel(parent)
+        d.title(title)
+        d.configure(bg=C_PANEL)
+        d.transient(parent)
+        try:
+            d.iconbitmap(self.icon_path)
+        except Exception:
+            pass
+        parent.update_idletasks()
+        x = parent.winfo_rootx() + max((parent.winfo_width() - w) // 2, 0)
+        y = parent.winfo_rooty() + max((parent.winfo_height() - h) // 2, 0)
+        d.geometry(f"{w}x{h}+{x}+{y}")
+        d.minsize(min(w, 600), min(h, 400))
+        return d
+
+    def lbl(self, parent, text="", size=11, color=C_TEXT, bold=False, **kw):
+        return tk.Label(parent, text=text, font=(FONT, size, "bold" if bold else "normal"), bg=parent["bg"],
+                        fg=color, **kw)
+
+    def btn(self, parent, text, cmd, kind="normal", size=11, **kw):
+        bg, hover = (C_ACCENT, C_ACCENT_HOVER) if kind == "accent" else (C_BTN, C_BTN_HOVER)
+        fg = "#1a1205" if kind == "accent" else C_TEXT
+        b = tk.Button(parent, text=text, command=cmd, font=(FONT, size, "bold"), bg=bg, fg=fg, relief="flat", bd=0,
+                      activebackground=hover, activeforeground=fg, cursor="hand2", padx=12, pady=5,
+                      highlightthickness=0, disabledforeground="#6d7a96", **kw)
+        b._c = (bg, hover)
+        b.bind("<Enter>", lambda e: b.configure(bg=b._c[1]) if str(b["state"]) != "disabled" else None)
+        b.bind("<Leave>", lambda e: b.configure(bg=b._c[0]))
+        return b
+
+    def entry(self, parent, width=12, text=""):
+        e = tk.Entry(parent, width=width, font=(FONT, 12), bg=C_FIELD, fg=C_TEXT, insertbackground=C_TEXT,
+                     relief="flat", highlightthickness=1, highlightbackground=C_LINE, highlightcolor=C_ACCENT)
+        if text:
+            e.insert(0, text)
+        return e
+
+    def option(self, parent, var, values, width=10):
+        m = tk.OptionMenu(parent, var, *values)
+        m.configure(font=(FONT, 11), bg=C_FIELD, fg=C_TEXT, activebackground=C_BTN_HOVER, activeforeground=C_TEXT,
+                    relief="flat", highlightthickness=0, width=width, anchor="w")
+        m["menu"].configure(font=(FONT, 11), bg=C_FIELD, fg=C_TEXT, activebackground=C_BTN_HOVER)
+        return m
+
+    def info(self, title, message, parent=None, kind="info"):
+        d = self.dialog(title, 520, 230, parent)
+        color = {"info": C_TEXT, "error": C_BAD, "warn": C_WARN}[kind]
+        self.lbl(d, title, 15, color, True).pack(pady=(20, 6))
+        self.lbl(d, message, 11, C_TEXT, wraplength=470, justify="center").pack(padx=20, pady=4, expand=True)
+        self.btn(d, "OK", d.destroy, "accent", 12).pack(pady=14)
+        d.grab_set()
+
+    def confirm(self, title, message, yes_text, on_yes, parent=None, kind="accent"):
+        d = self.dialog(title, 560, 260, parent)
+        self.lbl(d, title, 15, C_TEXT, True).pack(pady=(20, 6))
+        self.lbl(d, message, 11, C_TEXT, wraplength=500, justify="center").pack(padx=20, pady=4, expand=True)
+        row = tk.Frame(d, bg=C_PANEL)
+        row.pack(pady=14)
+
+        def yes():
+            d.destroy()
+            on_yes()
+        self.btn(row, yes_text, yes, kind, 12).pack(side="left", padx=8)
+        self.btn(row, "Cancel", d.destroy, "normal", 12).pack(side="left", padx=8)
+        d.grab_set()
+
+    # ------------------------------------------------------------------ location / settings
+
+    def location(self):
+        loc = self.settings.get("location") or {}
+        if "lat" in loc and "lon" in loc:
+            return loc["lat"], loc["lon"], loc.get("place", ""), loc.get("tz") or guess_tz()
+        return None
+
+    def open_settings(self, on_saved=None, reason=""):
+        d = self.dialog("Settings", 560, 470)
+        self.lbl(d, "Your observing location", 15, C_TEXT, True).pack(pady=(18, 2))
+        self.lbl(d, reason or "The telescope needs this to calibrate, find targets and plan schedules.", 10,
+                 C_WARN if reason else C_DIM, wraplength=500).pack()
+        grid = tk.Frame(d, bg=C_PANEL)
+        grid.pack(pady=14)
+        cur = self.settings.get("location") or {}
+        fields = {}
+        for r, (key, label, hint) in enumerate((("place", "Place name", "e.g. Backyard"),
+                                                 ("lat", "Latitude", "e.g. 28.49  (north is +)"),
+                                                 ("lon", "Longitude", "e.g. -81.08  (west is -)"))):
+            self.lbl(grid, label, 11, C_TEXT, True).grid(row=r, column=0, sticky="e", padx=8, pady=6)
+            e = self.entry(grid, 18, str(cur.get(key, "")))
+            e.grid(row=r, column=1, pady=6)
+            self.lbl(grid, hint, 9, C_DIM).grid(row=r, column=2, sticky="w", padx=6)
+            fields[key] = e
+        self.lbl(grid, "Time zone", 11, C_TEXT, True).grid(row=3, column=0, sticky="e", padx=8, pady=6)
+        tzv = tk.StringVar(value=cur.get("tz") or guess_tz())
+        self.option(grid, tzv, sorted(set(TZ_CHOICES + [tzv.get()])), 18).grid(row=3, column=1, pady=6, sticky="w")
+        msg = self.lbl(d, "", 10, C_BAD)
+        msg.pack()
+
+        def from_stellarium():
+            def got(res):
+                if isinstance(res, Exception) or not res:
+                    msg.configure(text="Stellarium isn't running (or its Remote Control plugin is off).", fg=C_BAD)
+                    return
+                lat, lon, place = res
+                for k, v in (("lat", f"{lat:.4f}"), ("lon", f"{lon:.4f}"), ("place", place)):
+                    fields[k].delete(0, "end")
+                    fields[k].insert(0, v)
+                msg.configure(text="Copied your location from Stellarium.", fg=C_GOOD)
+            self.run_bg(da.stellarium_location, got)
+
+        def save():
+            try:
+                lat = float(fields["lat"].get())
+                lon = float(fields["lon"].get())
+                assert -90 <= lat <= 90 and -180 <= lon <= 180
+            except Exception:
+                msg.configure(text="Latitude must be -90 to 90 and longitude -180 to 180 (decimal degrees).", fg=C_BAD)
+                return
+            self.settings["location"] = {"lat": lat, "lon": lon, "place": fields["place"].get().strip(),
+                                         "tz": tzv.get()}
+            self.save()
+            d.destroy()
+            if on_saved:
+                on_saved()
+
+        row = tk.Frame(d, bg=C_PANEL)
+        row.pack(pady=10)
+        self.btn(row, "Get from Stellarium", from_stellarium).pack(side="left", padx=6)
+        self.btn(row, "Save", save, "accent", 12).pack(side="left", padx=6)
+        self.btn(row, "Cancel", d.destroy).pack(side="left", padx=6)
+        self.lbl(d, "Tip: in Stellarium, turn on the Remote Control plugin (Configuration > Plugins)\n"
+                    "to search its catalogs from Deep Sky Dwarf.", 9, C_DIM).pack(pady=(6, 0))
+        d.grab_set()
+
+    def maybe_welcome(self):
+        if self.settings.get("welcomed"):
+            return
+        d = self.dialog("Welcome to Deep Sky Dwarf", 640, 560)
+        self.lbl(d, "Welcome to Deep Sky Dwarf", 18, C_TEXT, True).pack(pady=(22, 4))
+        self.lbl(d, "Three quick steps and you're observing.", 11, C_DIM).pack()
+        steps = tk.Frame(d, bg=C_PANEL)
+        steps.pack(padx=30, pady=16, fill="x")
+        for n, (head, body) in enumerate((
+                ("Turn on your DWARF", "Power it on and set it level with a clear view of the sky."),
+                ("Put it on your Wi-Fi", "Once, in the DWARFLAB phone app: Settings > STA mode, pick your home Wi-Fi.\n"
+                                         "No home Wi-Fi? Join this PC to the DWARF's own Wi-Fi instead."),
+                ("Choose how to connect", "Watch Only: see the live view and status while you use the phone app.\n"
+                                          "Full Control: drive, GoTo, shoot and plan schedules from this PC."),
+        ), 1):
+            row = tk.Frame(steps, bg=C_PANEL)
+            row.pack(fill="x", pady=7)
+            tk.Label(row, text=str(n), font=(FONT, 16, "bold"), bg=C_ACCENT, fg="#1a1205", width=2).pack(side="left", anchor="n")
+            col = tk.Frame(row, bg=C_PANEL)
+            col.pack(side="left", padx=12, fill="x")
+            self.lbl(col, head, 12, C_TEXT, True).pack(anchor="w")
+            self.lbl(col, body, 10, C_DIM, justify="left").pack(anchor="w")
+        self.lbl(d, "Full Control also needs your location. You can set it now or later in Settings.", 10, C_DIM).pack()
+
+        def done(then_settings=False):
+            self.settings["welcomed"] = True
+            self.save()
+            d.destroy()
+            if then_settings:
+                self.open_settings()
+        row = tk.Frame(d, bg=C_PANEL)
+        row.pack(pady=18)
+        self.btn(row, "Set my location", lambda: done(True), "accent", 12).pack(side="left", padx=8)
+        self.btn(row, "Start", lambda: done(False), "normal", 12).pack(side="left", padx=8)
+
+    # ------------------------------------------------------------------ Full Control lifecycle
+
+    def in_control(self, ip=None):
+        return self.control is not None and self.control.alive and (ip is None or self.control_ip == ip)
+
+    def take_control(self, ip, then=None):
+        if not self.location():
+            self.open_settings(on_saved=lambda: self.take_control(ip, then),
+                               reason="Full Control needs your location first.")
+            return
+        self.confirm(
+            "Turn on Full Control?",
+            "This computer will drive the telescope. The DWARFLAB phone app can't control it while Full Control "
+            "is on (it will show the telescope as busy). Switch back to Watch Only any time to hand it back.\n\n"
+            "If the phone app is connected now, close it first.",
+            "Take Control", lambda: self._connect_control(ip, then))
+
+    def _connect_control(self, ip, then=None):
+        lat, lon, place, tz = self.location()
+        self.set_panel_note("Connecting to the telescope...")
+        if self.poller:
+            self.poller.stop()
+            self.poller = None
+
+        def work():
+            cs = dc.ControlSession(ip, on_event=lambda k, d: self.events.put(("control", (ip, k, d))))
+            cs.open()
+            try:
+                cs.handshake(lat, lon, tz)
+                cs.enter_astro_mode()
+            except Exception:
+                cs.close()
+                raise
+            return cs
+
+        def done(res):
+            if isinstance(res, Exception):
+                self.control = None
+                self.set_panel_note("")
+                title = "Telescope is busy" if isinstance(res, ds.TelescopeBusy) else "Couldn't take control"
+                self.info(title, self.err_text(res), kind="warn")
+                self.refresh_mode()
+                self.restart_poller()
+                return
+            self.control, self.control_ip = res, ip
+            self.cameras[ip] = "DWARF mini" if res.model == "mini" else "DWARF 3"
+            self.set_panel_note("")
+            self.refresh_mode()
+            self._on_status(ip, dict(res.state), time.time())
+            if then:
+                then()
+        self.run_bg(work, done)
+
+    def release_control(self, quiet=False):
+        self.drive_stop()
+        if self.control:
+            c = self.control
+            self.control = None
+            threading.Thread(target=c.close, daemon=True).start()
+        self.refresh_mode()
+        self.restart_poller()
+
+    def restart_poller(self):
+        sn = getattr(self, "_sensors", None)
+        if sn and not self.in_control(sn["ip"]) and not self.poller:
+            self.poller = self.StatusPollerClass(sn["ip"], self.events)
+            self.poller.start()
+
+    def on_control_event(self, ip, kind, data):
+        if kind == "disconnected":
+            if self.control_ip == ip:
+                self.control = None
+                self.drive_stop()
+                self.refresh_mode()
+                self.restart_poller()
+                self.info("Connection lost", "The connection to the telescope dropped, so Full Control is off.\n"
+                          "Check it's still on and in Wi-Fi range, then turn Full Control on again.", kind="warn")
+            return
+        if data is not None and kind in ("status", "capture"):
+            self._on_status(ip, data, time.time())
+        P = getattr(self, "_panel", None)
+        if not P or data is None:
+            return
+        if kind == "calibration":
+            st = data.get("calibration", "")
+            text = {"running": "Calibrating... the telescope will move and take a few test shots.",
+                    "plate solving": f"Calibrating: recognising stars (attempt {data.get('solves', 0)})...",
+                    "stopped": "Calibration finished.", "idle": "Ready"}.get(st, st)
+            P["cal_status"].configure(text=text, fg=C_GOOD if st == "stopped" else C_TEXT)
+        if kind == "goto":
+            st = data.get("goto", "")
+            text = {"running": "Moving to the target...", "plate solving": "Fine-tuning position (recognising stars)...",
+                    "stopped": "Arrived on target. You can start a shoot.", "idle": ""}.get(st, st)
+            P["goto_status"].configure(text=text, fg=C_GOOD if st == "stopped" else C_TEXT)
+        if kind in ("status", "capture"):
+            p = data.get("progress")
+            if data.get("capturing") and p:
+                tot = f" of {p['total']}" if p["total"] else ""
+                P["shoot_status"].configure(text=f"Shooting {p.get('target') or ''}: {p['current']}{tot} frames, "
+                                                 f"{p['stacked']} stacked", fg=C_WARN)
+            elif data.get("capturing"):
+                P["shoot_status"].configure(text="Shooting...", fg=C_WARN)
+            elif kind == "capture":
+                P["shoot_status"].configure(text="Shoot finished or stopped.", fg=C_GOOD)
+
+    # ------------------------------------------------------------------ control panel (right side of viewer)
+
+    TABS = ("Status", "Drive", "GoTo", "Shoot")
+
+    def build_panel(self, ip):
+        P = {"ip": ip, "tab": "Status"}
+        cv = self.canvas
+        P["mode_head"] = self.add_text("MODE", 10, C_DIM, bold=True, anchor="w")
+        P["watch"], P["watch_item"] = self.add_button("Watch Only", lambda: self.set_mode("watch"), 11, padx=12, pady=5)
+        P["full"], P["full_item"] = self.add_button("Full Control", lambda: self.set_mode("full"), 11, padx=12, pady=5)
+        P["tabs"] = {}
+        for t in self.TABS:
+            b, item = self.add_button(t, lambda t=t: self.show_tab(t), 10, padx=8, pady=3)
+            P["tabs"][t] = (b, item)
+        P["note"] = self.add_text("", 10, C_WARN, anchor="w")
+
+        # locked view (Watch Only)
+        lock = tk.Frame(cv, bg=C_PANEL)
+        self.lbl(lock, "Full Control is off", 13, C_TEXT, True).pack(pady=(40, 6))
+        self.lbl(lock, "Driving, GoTo and shooting need Full Control.\nWhile it's on, the phone app can't control "
+                       "the telescope.", 10, C_DIM, justify="center").pack(pady=4)
+        self.btn(lock, "Turn on Full Control", lambda: self.set_mode("full"), "accent", 11).pack(pady=14)
+        P["lock"] = lock
+        P["frames"] = {"Drive": self._drive_frame(P), "GoTo": self._goto_frame(P), "Shoot": self._shoot_frame(P)}
+        P["win"] = {}
+        for name, fr in list(P["frames"].items()) + [("lock", lock)]:
+            item = cv.create_window(0, 0, window=fr, anchor="nw", state="hidden")
+            self.items.append(item)
+            self.widgets.append(fr)
+            P["win"][name] = item
+        self._panel = P
+        self.refresh_mode()
+        return P
+
+    def layout_panel(self, x0, top, x1, bottom):
+        """Places mode/tabs; returns the content area (top, bottom) for the Status sensors."""
+        P = self._panel
+        cv = self.canvas
+        cv.coords(P["mode_head"], x0 + 16, top + 22)
+        cv.coords(P["watch_item"], x0 + 120, top + 22)
+        cv.coords(P["full_item"], x0 + 240, top + 22)
+        n = len(self.TABS)
+        tw = (x1 - x0 - 24) / n
+        for i, t in enumerate(self.TABS):
+            cv.coords(P["tabs"][t][1], x0 + 12 + tw * (i + 0.5), top + 60)
+            P["tabs"][t][0].configure(width=max(int(tw / 10), 5))
+        cv.coords(P["note"], x0 + 16, top + 86)
+        ctop = top + 100
+        for item in P["win"].values():
+            cv.coords(item, x0 + 2, ctop)
+            cv.itemconfigure(item, width=x1 - x0 - 4, height=bottom - ctop - 28)
+        return ctop, bottom
+
+    def set_panel_note(self, text):
+        P = getattr(self, "_panel", None)
+        if P:
+            self.canvas.itemconfigure(P["note"], text=text)
+
+    def set_mode(self, mode):
+        P = getattr(self, "_panel", None)
+        ip = P["ip"] if P else self.current_ip
+        if mode == "full" and not self.in_control(ip):
+            self.take_control(ip)
+        elif mode == "watch" and self.in_control(ip):
+            self.release_control()
+
+    def refresh_mode(self):
+        P = getattr(self, "_panel", None)
+        if not P:
+            return
+        full = self.in_control(P["ip"])
+        self.set_button_kind(P["full"], "accent" if full else "normal")
+        self.set_button_kind(P["watch"], "normal" if full else "accent")
+        self.show_tab(P["tab"])
+
+    def show_tab(self, tab):
+        P = self._panel
+        P["tab"] = tab
+        for t, (b, _) in P["tabs"].items():
+            self.set_button_kind(b, "accent" if t == tab else "normal")
+        full = self.in_control(P["ip"])
+        for name, item in P["win"].items():
+            visible = (tab != "Status") and ((name == tab and full) or (name == "lock" and not full))
+            self.canvas.itemconfigure(item, state="normal" if visible else "hidden")
+        if tab == "Shoot" and full:
+            self._refresh_shoot_options()
+
+    # ----- Drive tab (virtual D-pad)
+
+    def _drive_frame(self, P):
+        f = tk.Frame(self.canvas, bg=C_PANEL)
+        self.lbl(f, "Hold an arrow to move. Let go to stop.", 10, C_DIM).pack(pady=(10, 6))
+        pad = tk.Frame(f, bg=C_PANEL)
+        pad.pack(pady=4)
+        arrows = [("↖", 315), ("↑", 0), ("↗", 45), ("←", 270), (None, None), ("→", 90),
+                  ("↙", 225), ("↓", 180), ("↘", 135)]
+        for i, (sym, angle) in enumerate(arrows):
+            r, c = divmod(i, 3)
+            if sym is None:
+                b = tk.Button(pad, text="STOP", font=(FONT, 10, "bold"), bg="#5a1f2a", fg=C_TEXT, relief="flat",
+                              width=6, height=3, activebackground="#7a2a38", command=self.drive_stop, cursor="hand2")
+            else:
+                b = tk.Button(pad, text=sym, font=(FONT, 18, "bold"), bg=C_BTN, fg=C_TEXT, relief="flat", width=3,
+                              height=1, activebackground=C_BTN_HOVER, cursor="hand2")
+                b.bind("<ButtonPress-1>", lambda e, a=angle: self.drive_start(a))
+                b.bind("<ButtonRelease-1>", lambda e: self.drive_stop())
+                b.bind("<Leave>", lambda e: self.drive_stop() if self._drive_angle is not None and not self._keys else None)
+            b.grid(row=r, column=c, padx=3, pady=3, sticky="nsew")
+        self.lbl(f, "Speed", 10, C_TEXT, True).pack(pady=(10, 2))
+        sp = tk.Frame(f, bg=C_PANEL)
+        sp.pack()
+        P["speed_btns"] = {}
+        for name, val in (("Slow", 0.15), ("Medium", 0.45), ("Fast", 1.0)):
+            b = self.btn(sp, name, lambda v=val, n=name: self.set_speed(v, n), size=10)
+            b.pack(side="left", padx=3)
+            P["speed_btns"][name] = b
+        self.set_speed(0.45, "Medium", P)
+        self.lbl(f, "You can also hold the arrow keys on your keyboard.\nAfter driving by hand, run Calibrate again "
+                    "before a GoTo.", 9, C_DIM, justify="center").pack(pady=(12, 0))
+        return f
+
+    def set_speed(self, value, name, P=None):
+        P = P or self._panel
+        self._drive_speed = value
+        for n, b in P["speed_btns"].items():
+            bg = C_ACCENT if n == name else C_BTN
+            b._c = (bg, C_ACCENT_HOVER if n == name else C_BTN_HOVER)
+            b.configure(bg=bg, fg="#1a1205" if n == name else C_TEXT)
+
+    def drive_start(self, angle):
+        if not self.control:
+            return
+        self._drive_angle = angle
+        if not self._drive_job:
+            self._drive_tick()
+
+    def _drive_tick(self):
+        if self._drive_angle is None or not self.in_control():
+            self._drive_job = None
+            return
+        try:
+            self.control.joystick(self._drive_angle, self._drive_speed)
+        except Exception:
+            pass
+        self._drive_job = self.root.after(100, self._drive_tick)
+
+    def drive_stop(self):
+        was = self._drive_angle is not None
+        self._drive_angle = None
+        if self._drive_job:
+            self.root.after_cancel(self._drive_job)
+            self._drive_job = None
+        if was and self.control:
+            try:
+                self.control.joystick_stop()
+            except Exception:
+                pass
+
+    KEY_DIRS = {"Up": (0, 1), "Down": (0, -1), "Left": (-1, 0), "Right": (1, 0)}
+
+    def on_key(self, event, down):
+        if event.keysym not in self.KEY_DIRS:
+            return
+        P = getattr(self, "_panel", None)
+        if not P or P["tab"] != "Drive" or not self.in_control(P["ip"]):
+            return
+        focus = self.root.focus_get()
+        if focus is not None and focus.winfo_class() in ("Entry", "Text", "Spinbox"):
+            return
+        if down:
+            self._keys.add(event.keysym)
+        else:
+            self._keys.discard(event.keysym)
+        x = sum(self.KEY_DIRS[k][0] for k in self._keys)
+        y = sum(self.KEY_DIRS[k][1] for k in self._keys)
+        if x == 0 and y == 0:
+            self.drive_stop()
+        else:
+            import math
+            self.drive_start(math.degrees(math.atan2(x, y)) % 360)
+
+    # ----- GoTo tab
+
+    def _goto_frame(self, P):
+        f = tk.Frame(self.canvas, bg=C_PANEL)
+        pad = {"padx": 14, "anchor": "w"}
+        self.lbl(f, "1  Calibrate (once per setup)", 11, C_TEXT, True).pack(pady=(10, 2), **pad)
+        row = tk.Frame(f, bg=C_PANEL)
+        row.pack(fill="x", **pad)
+        self.btn(row, "Calibrate", self.do_calibrate, size=10).pack(side="left")
+        P["cal_status"] = self.lbl(row, "Level the scope, clear sky, then click.", 9, C_DIM, wraplength=190,
+                                   justify="left")
+        P["cal_status"].pack(side="left", padx=8)
+        self.lbl(f, "2  Choose a target", 11, C_TEXT, True).pack(pady=(14, 2), **pad)
+        P["target_lbl"] = self.lbl(f, "No target chosen", 12, C_ACCENT_HOVER, True, wraplength=290, justify="left")
+        P["target_lbl"].pack(**pad)
+        P["target_vis"] = self.lbl(f, "", 9, C_DIM, wraplength=290, justify="left")
+        P["target_vis"].pack(**pad)
+        row = tk.Frame(f, bg=C_PANEL)
+        row.pack(fill="x", pady=4, **pad)
+        self.btn(row, "Open Atlas", lambda: self.open_atlas(self.set_target), size=10).pack(side="left")
+        self.btn(row, "Stellarium selection", self.target_from_stellarium, size=10).pack(side="left", padx=6)
+        self.lbl(f, "3  Go", 11, C_TEXT, True).pack(pady=(14, 2), **pad)
+        row = tk.Frame(f, bg=C_PANEL)
+        row.pack(fill="x", **pad)
+        self.btn(row, "GoTo Target", self.do_goto, "accent", 11).pack(side="left")
+        self.btn(row, "Stop", self.do_stop_goto, size=10).pack(side="left", padx=6)
+        P["goto_status"] = self.lbl(f, "", 10, C_TEXT, wraplength=290, justify="left")
+        P["goto_status"].pack(pady=8, **pad)
+        return f
+
+    def set_target(self, target):
+        self.target = target
+        P = getattr(self, "_panel", None)
+        if not P:
+            return
+        name = target["name"] + (f"  ({target['common']})" if target.get("common") else "")
+        P["target_lbl"].configure(text=name)
+        loc = self.location()
+        if target.get("ra") is not None and loc:
+            P["target_vis"].configure(text=da.describe_visibility(target, loc[0], loc[1]))
+        else:
+            P["target_vis"].configure(text="Position is calculated by the telescope." if target.get("planet_index")
+                                      else "")
+        P["shoot_target"].configure(text=name)
+
+    def target_from_stellarium(self):
+        def got(res):
+            if isinstance(res, Exception) or not res:
+                self.info("Stellarium", "Couldn't read a selection from Stellarium.\n\nOpen Stellarium, turn on its "
+                          "Remote Control plugin (Configuration > Plugins > Remote Control > Load at startup, then "
+                          "restart Stellarium), and click an object.", kind="warn")
+                return
+            self.set_target(res)
+        self.run_bg(da.stellarium_info, got)
+
+    def do_calibrate(self):
+        P = self._panel
+        P["cal_status"].configure(text="Starting calibration...", fg=C_TEXT)
+
+        def done(res):
+            if isinstance(res, Exception):
+                P["cal_status"].configure(text=self.err_text(res), fg=C_BAD)
+            else:
+                P["cal_status"].configure(text="Calibrated. Ready for GoTo.", fg=C_GOOD)
+        self.run_bg(self.control.calibrate, done)
+
+    def do_goto(self):
+        P = self._panel
+        t = getattr(self, "target", None)
+        if not t:
+            self.open_atlas(lambda tg: (self.set_target(tg), self.do_goto()))
+            return
+        lat, lon, place, tz = self.location()
+        P["goto_status"].configure(text=f"Sending GoTo {t['name']}...", fg=C_TEXT)
+        if t.get("planet_index"):
+            fn = lambda: self.control.goto_solar(t["planet_index"], t["name"], lat, lon)
+        else:
+            fn = lambda: self.control.goto_dso(t["ra"], t["dec"], t["name"])
+
+        def done(res):
+            if isinstance(res, Exception):
+                P["goto_status"].configure(text=self.err_text(res), fg=C_BAD)
+            else:
+                P["goto_status"].configure(text=f"On target: {t['name']}. Go to the Shoot tab to start.", fg=C_GOOD)
+        self.run_bg(fn, done)
+
+    def do_stop_goto(self):
+        self.run_bg(self.control.stop_goto, lambda r: self._panel["goto_status"].configure(text="GoTo stopped."))
+
+    # ----- Shoot tab
+
+    def _shoot_frame(self, P):
+        f = tk.Frame(self.canvas, bg=C_PANEL)
+        pad = {"padx": 14, "anchor": "w"}
+        self.lbl(f, "Target", 10, C_DIM, True).pack(pady=(10, 0), **pad)
+        P["shoot_target"] = self.lbl(f, "Do a GoTo first", 12, C_ACCENT_HOVER, True, wraplength=290, justify="left")
+        P["shoot_target"].pack(**pad)
+        grid = tk.Frame(f, bg=C_PANEL)
+        grid.pack(pady=8, **pad)
+        P["exp_var"] = tk.StringVar(value="30")
+        P["gain_var"] = tk.StringVar(value="80")
+        P["filter_var"] = tk.StringVar(value=dc.FILTERS[0][2])
+        P["frames_var"] = tk.StringVar(value="100")
+        self.lbl(grid, "Exposure (s)", 10, C_TEXT).grid(row=0, column=0, sticky="w", pady=3)
+        P["exp_menu_holder"] = tk.Frame(grid, bg=C_PANEL)
+        P["exp_menu_holder"].grid(row=0, column=1, sticky="w", padx=6)
+        self.lbl(grid, "Gain", 10, C_TEXT).grid(row=1, column=0, sticky="w", pady=3)
+        self.option(grid, P["gain_var"], [str(g) for g in dc.GAINS], 8).grid(row=1, column=1, sticky="w", padx=6)
+        self.lbl(grid, "Filter", 10, C_TEXT).grid(row=2, column=0, sticky="w", pady=3)
+        self.option(grid, P["filter_var"], [x[2] for x in dc.FILTERS], 14).grid(row=2, column=1, sticky="w", padx=6)
+        self.lbl(grid, "Frames", 10, C_TEXT).grid(row=3, column=0, sticky="w", pady=3)
+        sp = tk.Spinbox(grid, from_=1, to=9999, textvariable=P["frames_var"], width=8, font=(FONT, 11), bg=C_FIELD,
+                        fg=C_TEXT, buttonbackground=C_BTN, relief="flat", insertbackground=C_TEXT)
+        sp.grid(row=3, column=1, sticky="w", padx=6)
+        P["est"] = self.lbl(f, "", 9, C_DIM)
+        P["est"].pack(**pad)
+        for v in (P["exp_var"], P["frames_var"]):
+            v.trace_add("write", lambda *a: self._update_estimate())
+        row = tk.Frame(f, bg=C_PANEL)
+        row.pack(pady=8, **pad)
+        self.btn(row, "Start Shoot", self.do_start_shoot, "accent", 11).pack(side="left")
+        self.btn(row, "Stop", self.do_stop_shoot, size=10).pack(side="left", padx=6)
+        P["shoot_status"] = self.lbl(f, "Progress also shows on the Status tab.", 10, C_DIM, wraplength=290,
+                                     justify="left")
+        P["shoot_status"].pack(pady=4, **pad)
+        return f
+
+    def _refresh_shoot_options(self):
+        P = self._panel
+        holder = P["exp_menu_holder"]
+        model = self.control.model if self.control else "dwarf3"
+        if getattr(holder, "_model", None) == model:
+            return
+        for w in holder.winfo_children():
+            w.destroy()
+        holder._model = model
+        self.option(holder, P["exp_var"], [n for n, _ in dc.exposures_for(model)], 8).pack()
+        self._update_estimate()
+
+    def _update_estimate(self):
+        P = getattr(self, "_panel", None)
+        if not P:
+            return
+        try:
+            secs = float(P["exp_var"].get()) * int(P["frames_var"].get())
+            h, m = divmod(int(secs // 60), 60)
+            P["est"].configure(text=f"About {h} h {m:02d} min of exposure" if h else f"About {m} min of exposure")
+        except (ValueError, tk.TclError):
+            P["est"].configure(text="")
+
+    def do_start_shoot(self):
+        P = self._panel
+        try:
+            frames = int(P["frames_var"].get())
+            assert frames > 0
+        except Exception:
+            P["shoot_status"].configure(text="Frames must be a whole number above 0.", fg=C_BAD)
+            return
+        fidx = next(x[1] for x in dc.FILTERS if x[2] == P["filter_var"].get())
+        exp, gain = P["exp_var"].get(), int(P["gain_var"].get())
+        P["shoot_status"].configure(text="Setting up the camera...", fg=C_TEXT)
+
+        def work():
+            self.control.set_capture_settings(exp, gain, fidx, frames)
+            self.control.start_capture(fidx)
+
+        def done(res):
+            if isinstance(res, Exception):
+                P["shoot_status"].configure(text=self.err_text(res), fg=C_BAD)
+            else:
+                P["shoot_status"].configure(text=f"Shooting started: {frames} x {exp} s. Progress shows here and on "
+                                                 "the Status tab.", fg=C_WARN)
+        self.run_bg(work, done)
+
+    def do_stop_shoot(self):
+        self.run_bg(self.control.stop_capture,
+                    lambda r: self._panel["shoot_status"].configure(text="Stopping the shoot... the stacked image "
+                                                                         "is saved on the telescope.", fg=C_TEXT))
+
+    # ------------------------------------------------------------------ Atlas picker
+
+    def open_atlas(self, on_pick, parent=None, allow_planets=True, title="Atlas"):
+        d = self.dialog(title, 900, 600, parent)
+        loc = self.location()
+        top = tk.Frame(d, bg=C_PANEL)
+        top.pack(fill="x", padx=14, pady=(14, 6))
+        self.lbl(top, "Find a target", 14, C_TEXT, True).pack(side="left")
+        e = self.entry(top, 26)
+        e.pack(side="left", padx=10, ipady=3)
+        self.btn(top, "Search", lambda: search(), "accent").pack(side="left")
+        st_lbl = self.lbl(top, "Checking Stellarium...", 9, C_DIM)
+        st_lbl.pack(side="left", padx=10)
+        quick = tk.Frame(d, bg=C_PANEL)
+        quick.pack(fill="x", padx=14)
+        self.btn(quick, "Stellarium selection", lambda: from_st(), size=9).pack(side="left", padx=(0, 6))
+        if allow_planets:
+            for name, idx in dc.PLANETS[:6]:
+                self.btn(quick, name, lambda n=name, i=idx: pick_planet(n, i), size=9).pack(side="left", padx=2)
+        self.btn(quick, "Type coordinates", lambda: by_coords(), size=9).pack(side="right")
+
+        body = tk.Frame(d, bg=C_PANEL)
+        body.pack(fill="both", expand=True, padx=14, pady=10)
+        left = tk.Frame(body, bg=C_PANEL)
+        left.pack(side="left", fill="both", expand=True)
+        lb = tk.Listbox(left, font=(FONT, 11), bg=C_FIELD, fg=C_TEXT, selectbackground=C_BTN_HOVER,
+                        relief="flat", highlightthickness=0, activestyle="none")
+        sb = tk.Scrollbar(left, command=lb.yview)
+        lb.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        lb.pack(side="left", fill="both", expand=True)
+        right = tk.Frame(body, bg=C_PANEL, width=330)
+        right.pack(side="left", fill="y", padx=(14, 0))
+        right.pack_propagate(False)
+        name_l = self.lbl(right, "", 16, C_ACCENT_HOVER, True, wraplength=310, justify="left")
+        name_l.pack(anchor="w")
+        det = self.lbl(right, "Pick an object from the list.", 10, C_TEXT, wraplength=310, justify="left")
+        det.pack(anchor="w", pady=6)
+        use = self.btn(right, "Use this target", lambda: choose(), "accent", 12, state="disabled")
+        use.pack(anchor="w", pady=10)
+        hint = self.lbl(d, "Showing the built-in Messier list, best placed first. Search finds anything in "
+                           "Stellarium too (Sharpless: type Sh2-155).", 9, C_DIM)
+        hint.pack(pady=(0, 10))
+        results = []
+        chosen = {}
+
+        def fill(items, sort_by_alt=False):
+            if sort_by_alt and loc:
+                now = datetime.now().astimezone()
+                items = sorted(items, key=lambda o: -da.altitude(o["ra"], o["dec"], loc[0], loc[1], now))
+            results[:] = items
+            lb.delete(0, "end")
+            now = datetime.now().astimezone()
+            for o in items:
+                extra = ""
+                if loc and o.get("ra") is not None:
+                    alt = da.altitude(o["ra"], o["dec"], loc[0], loc[1], now)
+                    extra = f"   · up {alt:.0f}°" if alt > 0 else "   · below horizon"
+                common = f"  {o['common']}" if o.get("common") else ""
+                lb.insert("end", f"  {o['name']}{common}   [{o.get('kind') or ''}]{extra}")
+            if not items:
+                lb.insert("end", "  Nothing found. Try another name, or Type coordinates.")
+
+        def select(_=None):
+            sel = lb.curselection()
+            if not sel or sel[0] >= len(results):
+                return
+            show(results[sel[0]])
+
+        def show(o):
+            chosen.clear()
+            chosen.update(o)
+            name_l.configure(text=o["name"])
+            lines = []
+            if o.get("common"):
+                lines.append(o["common"])
+            if o.get("kind"):
+                lines.append(o["kind"])
+            if o.get("ra") is not None:
+                lines.append(f"RA {da.format_ra(o['ra'])}   Dec {da.format_dec(o['dec'])}")
+            if o.get("mag"):
+                lines.append(f"Brightness: magnitude {o['mag']:.1f}")
+            if o.get("also"):
+                lines.append(f"Also: {o['also']}")
+            lines.append(f"From: {o.get('source', '')}")
+            if loc and o.get("ra") is not None:
+                lines.append("")
+                lines.append(da.describe_visibility(o, loc[0], loc[1]))
+            elif o.get("planet_index"):
+                lines.append("\nThe telescope calculates the planet's position itself.")
+            det.configure(text="\n".join(lines))
+            ok = allow_planets or (o.get("ra") is not None and not o.get("planet_index"))
+            use.configure(state="normal" if ok else "disabled")
+            if not ok:
+                det.configure(text=det["text"] + "\n\nSchedules can only use deep-sky targets.")
+
+        def choose():
+            if chosen:
+                d.destroy()
+                on_pick(dict(chosen))
+
+        def search():
+            text = e.get().strip()
+            if not text:
+                fill(da.MESSIER, True)
+                return
+            lb.delete(0, "end")
+            lb.insert("end", "  Searching...")
+            self.run_bg(lambda: da.search_all(text), lambda r: fill([] if isinstance(r, Exception) else r)
+                        if d.winfo_exists() else None)
+
+        def from_st():
+            def got(res):
+                if not d.winfo_exists():
+                    return
+                if isinstance(res, Exception) or not res:
+                    det.configure(text="No selection from Stellarium. Is it running with Remote Control on?")
+                    return
+                fill([res])
+                show(res)
+            self.run_bg(da.stellarium_info, got)
+
+        def pick_planet(name, idx):
+            o = {"name": name, "common": "", "kind": "Solar system", "ra": None, "dec": None, "planet_index": idx,
+                 "source": "Telescope"}
+            show(o)
+
+        def by_coords():
+            c = self.dialog("Type coordinates", 460, 300, d)
+            self.lbl(c, "Enter J2000 coordinates", 13, C_TEXT, True).pack(pady=(16, 8))
+            g = tk.Frame(c, bg=C_PANEL)
+            g.pack()
+            es = {}
+            for r, (k, lab, hint_) in enumerate((("name", "Name", "My target"), ("ra", "RA", "05h 35m 17s"),
+                                                  ("dec", "Dec", "-05 23 28"))):
+                self.lbl(g, lab, 11, C_TEXT, True).grid(row=r, column=0, sticky="e", padx=6, pady=5)
+                es[k] = self.entry(g, 16)
+                es[k].grid(row=r, column=1, pady=5)
+                self.lbl(g, hint_, 9, C_DIM).grid(row=r, column=2, sticky="w", padx=6)
+            m = self.lbl(c, "", 10, C_BAD)
+            m.pack()
+
+            def ok():
+                try:
+                    o = {"name": es["name"].get().strip() or "Custom target", "common": "", "kind": "Coordinates",
+                         "ra": da.parse_coord(es["ra"].get(), True) % 24, "dec": da.parse_coord(es["dec"].get()),
+                         "source": "Typed in"}
+                    assert -90 <= o["dec"] <= 90
+                except Exception:
+                    m.configure(text="Couldn't read those coordinates.")
+                    return
+                c.destroy()
+                fill([o])
+                show(o)
+            self.btn(c, "Use", ok, "accent").pack(pady=10)
+            c.grab_set()
+
+        lb.bind("<<ListboxSelect>>", select)
+        lb.bind("<Double-Button-1>", lambda ev: (select(), choose()))
+        e.bind("<Return>", lambda ev: search())
+        e.focus_set()
+        fill(da.MESSIER, True)
+        self.run_bg(da.stellarium_running, lambda r: st_lbl.configure(
+            text="Stellarium: connected" if r is True else "Stellarium: not running (built-in list only)",
+            fg=C_GOOD if r is True else C_DIM) if d.winfo_exists() else None)
+
+    # ------------------------------------------------------------------ schedule editor
+
+    def open_schedule_editor(self, ip, existing=None, on_saved=None):
+        if not self.in_control(ip):
+            self.info("Full Control needed", "Turn on Full Control to create or change schedules.", kind="warn")
+            return
+        loc = self.location()
+        lat, lon, place, tz = loc
+        model = self.control.model
+        d = self.dialog("Edit schedule" if existing else "New schedule", 980, 640)
+        tasks = []
+        if existing:
+            for t in existing["tasks"]:
+                p = t.get("params", {})
+                try:
+                    if not p.get("startTime") or not p.get("endTime"):
+                        continue
+                    tasks.append({"name": p.get("name") or "Target", "common": p.get("wellknownName", ""),
+                                  "ra": float(p["ra"]), "dec": float(p["dec"]),
+                                  "start": ds.to_datetime(p.get("startTime")), "end": ds.to_datetime(p.get("endTime")),
+                                  "exposure": str(p.get("shutterName") or "30"), "gain": int(p.get("gainName") or 80),
+                                  "filter_index": int(p.get("filterModeIndex") or 1), "frames": int(p.get("count") or 50)})
+                except (KeyError, TypeError, ValueError):
+                    continue
+        head = tk.Frame(d, bg=C_PANEL)
+        head.pack(fill="x", padx=16, pady=(14, 6))
+        self.lbl(head, "Schedule name", 11, C_TEXT, True).pack(side="left")
+        name_e = self.entry(head, 28, existing["name"] if existing else datetime.now().strftime("Night of %b %d"))
+        name_e.pack(side="left", padx=8, ipady=2)
+        af = tk.BooleanVar(value=bool((existing or {}).get("params", {}).get("focusMode", 1)))
+        tk.Checkbutton(head, text="Autofocus before each target", variable=af, font=(FONT, 10), bg=C_PANEL,
+                       fg=C_TEXT, selectcolor=C_FIELD, activebackground=C_PANEL, activeforeground=C_TEXT).pack(side="left", padx=14)
+
+        body = tk.Frame(d, bg=C_PANEL)
+        body.pack(fill="both", expand=True, padx=16)
+        left = tk.Frame(body, bg=C_PANEL)
+        left.pack(side="left", fill="both", expand=True)
+        self.lbl(left, "Targets in this schedule (in time order)", 11, C_DIM, True).pack(anchor="w")
+        lb = tk.Listbox(left, font=(FONT, 11), bg=C_FIELD, fg=C_TEXT, selectbackground=C_BTN_HOVER, relief="flat",
+                        highlightthickness=0, activestyle="none", exportselection=False)
+        lb.pack(fill="both", expand=True, pady=6)
+        brow = tk.Frame(left, bg=C_PANEL)
+        brow.pack(fill="x")
+        self.btn(brow, "+ Add target", lambda: add(), "accent").pack(side="left")
+        self.btn(brow, "Remove", lambda: remove()).pack(side="left", padx=6)
+
+        right = tk.Frame(body, bg=C_PANEL, width=400)
+        right.pack(side="left", fill="y", padx=(16, 0))
+        right.pack_propagate(False)
+        t_name = self.lbl(right, "Add a target to begin", 14, C_ACCENT_HOVER, True, wraplength=380, justify="left")
+        t_name.pack(anchor="w")
+        t_vis = self.lbl(right, "", 9, C_DIM, wraplength=380, justify="left")
+        t_vis.pack(anchor="w", pady=(0, 8))
+        g = tk.Frame(right, bg=C_PANEL)
+        g.pack(anchor="w")
+        day_v = tk.StringVar(value="Tonight")
+        start_e, end_e = self.entry(g, 10), self.entry(g, 10)
+        exp_v, gain_v = tk.StringVar(value="30"), tk.StringVar(value="80")
+        filt_v, frames_v = tk.StringVar(value=dc.FILTERS[0][2]), tk.StringVar(value="100")
+        rows = (("Night", self.option(g, day_v, ["Tonight", "Tomorrow night"], 14)),
+                ("Start", start_e), ("End", end_e),
+                ("Exposure (s)", self.option(g, exp_v, [n for n, _ in dc.exposures_for(model)], 8)),
+                ("Gain", self.option(g, gain_v, [str(x) for x in dc.GAINS], 8)),
+                ("Filter", self.option(g, filt_v, [x[2] for x in dc.FILTERS], 14)),
+                ("Frames", tk.Spinbox(g, from_=1, to=9999, textvariable=frames_v, width=8, font=(FONT, 11),
+                                      bg=C_FIELD, fg=C_TEXT, buttonbackground=C_BTN, relief="flat")))
+        for r, (lab, w) in enumerate(rows):
+            self.lbl(g, lab, 10, C_TEXT).grid(row=r, column=0, sticky="w", pady=4)
+            w.grid(row=r, column=1, sticky="w", padx=8, pady=4)
+        self.lbl(g, "e.g. 9:30 PM", 9, C_DIM).grid(row=1, column=2, sticky="w")
+        tr = tk.Frame(right, bg=C_PANEL)
+        tr.pack(anchor="w", pady=8)
+        self.btn(tr, "Apply changes", lambda: apply(), size=10).pack(side="left")
+        self.btn(tr, "Best time tonight", lambda: suggest(), size=10).pack(side="left", padx=6)
+        self.btn(tr, "Fill frames", lambda: fill_frames(), size=10).pack(side="left")
+        t_msg = self.lbl(right, "", 10, C_BAD, wraplength=380, justify="left")
+        t_msg.pack(anchor="w")
+
+        foot = tk.Frame(d, bg=C_PANEL)
+        foot.pack(fill="x", padx=16, pady=12)
+        status = self.lbl(foot, "The telescope accepts a schedule up to 12 hours before it starts. Keep it on and "
+                                "on Wi-Fi; it wakes up for each target.", 9, C_DIM, wraplength=560, justify="left")
+        status.pack(side="left")
+        self.btn(foot, "Cancel", d.destroy).pack(side="right")
+        send_b = self.btn(foot, "Send to Telescope", lambda: send(), "accent", 12)
+        send_b.pack(side="right", padx=8)
+        sel = {"i": None}
+
+        def night_base(label):
+            now = datetime.now()
+            base = now if now.hour >= 12 else now - timedelta(days=1)
+            if label == "Tomorrow night":
+                base += timedelta(days=1)
+            return base.date()
+
+        def to_dt(text, label):
+            base = night_base(label)
+            dt = parse_clock(text, base)
+            if dt.hour < 12:                     # after midnight belongs to the next calendar day
+                dt += timedelta(days=1)
+            return dt
+
+        def redraw(select=None):
+            tasks.sort(key=lambda t: t["start"] or datetime.max)
+            lb.delete(0, "end")
+            for i, t in enumerate(tasks, 1):
+                lb.insert("end", f"  {i}. {t['name']}   {fmt_time(t['start'])} - {fmt_time(t['end'])}   "
+                                 f"{t['frames']} x {t['exposure']} s")
+            if select is not None and select in tasks:
+                i = tasks.index(select)
+                lb.selection_set(i)
+                load(i)
+
+        def load(i):
+            sel["i"] = i
+            t = tasks[i]
+            t_name.configure(text=t["name"] + (f"  ({t['common']})" if t.get("common") and t["common"] != t["name"] else ""))
+            t_vis.configure(text=da.describe_visibility(t, lat, lon))
+            day_v.set("Tomorrow night" if (t["start"] - timedelta(hours=12)).date() > night_base("Tonight")
+                      else "Tonight")
+            for e_, v in ((start_e, fmt_time(t["start"])), (end_e, fmt_time(t["end"]))):
+                e_.delete(0, "end")
+                e_.insert(0, v)
+            exp_v.set(t["exposure"])
+            gain_v.set(str(t["gain"]))
+            filt_v.set(next(x[2] for x in dc.FILTERS if x[1] == t["filter_index"]))
+            frames_v.set(str(t["frames"]))
+            t_msg.configure(text="")
+
+        def on_select(_=None):
+            s = lb.curselection()
+            if s:
+                load(s[0])
+
+        def apply():
+            i = sel["i"]
+            if i is None or i >= len(tasks):
+                return False
+            t = tasks[i]
+            try:
+                start, end = to_dt(start_e.get(), day_v.get()), to_dt(end_e.get(), day_v.get())
+                if end <= start:
+                    end += timedelta(days=1)
+                frames = int(frames_v.get())
+                assert frames > 0
+            except Exception:
+                t_msg.configure(text="Check the times (like 9:30 PM) and frames (a whole number).", fg=C_BAD)
+                return False
+            t.update(start=start, end=end, exposure=exp_v.get(), gain=int(gain_v.get()), frames=frames,
+                     filter_index=next(x[1] for x in dc.FILTERS if x[2] == filt_v.get()))
+            redraw(t)
+            t_msg.configure(text="Updated.", fg=C_GOOD)
+            return True
+
+        def suggest(t=None, others=None):
+            t = t or (tasks[sel["i"]] if sel["i"] is not None else None)
+            if not t:
+                return
+            w = da.tonight(t, lat, lon)
+            now = round5(datetime.now() + timedelta(minutes=10))
+            busy_until = max([o["end"] for o in tasks if o is not t] + [now])
+            if w:
+                start = max(round5(w["start"].replace(tzinfo=None)), round5(busy_until + timedelta(minutes=5)))
+                end = w["end"].replace(tzinfo=None).replace(second=0, microsecond=0)
+                if end - start > timedelta(hours=2):
+                    end = start + timedelta(hours=2)
+                if end <= start:
+                    start, end = round5(busy_until + timedelta(minutes=5)), round5(busy_until + timedelta(minutes=65))
+                    t_msg.configure(text="Its best window is already taken; placed it after the previous target.",
+                                    fg=C_WARN)
+            else:
+                start, end = round5(busy_until + timedelta(minutes=5)), round5(busy_until + timedelta(minutes=65))
+                t_msg.configure(text="This target isn't well placed tonight; check the times.", fg=C_WARN)
+            t["start"], t["end"] = start, end
+            t["frames"] = max(1, int((end - start).total_seconds() * 0.85 / float(t["exposure"])))
+            redraw(t)
+
+        def fill_frames():
+            if apply():
+                t = tasks[sel["i"]]
+                t["frames"] = max(1, int((t["end"] - t["start"]).total_seconds() * 0.85 / float(t["exposure"])))
+                redraw(t)
+
+        def add():
+            def picked(o):
+                t = {"name": o["name"], "common": o.get("common", ""), "ra": o["ra"], "dec": o["dec"],
+                     "start": None, "end": None, "exposure": exp_v.get() if tasks else "30",
+                     "gain": int(gain_v.get()) if tasks else 80,
+                     "filter_index": 2 if "nebula" in (o.get("kind") or "").lower() or o["name"].lower().startswith("sh2")
+                     else 1, "frames": 100}
+                tasks.append(t)
+                suggest(t)
+            self.open_atlas(picked, parent=d, allow_planets=False, title="Add a target")
+
+        def remove():
+            i = sel["i"]
+            if i is not None and i < len(tasks):
+                tasks.pop(i)
+                sel["i"] = None
+                redraw()
+                t_name.configure(text="")
+
+        def send():
+            if sel["i"] is not None and not apply():
+                return
+            if not tasks:
+                status.configure(text="Add at least one target.", fg=C_BAD)
+                return
+            now = datetime.now()
+            first = min(t["start"] for t in tasks)
+            if any(t["end"] <= now for t in tasks):
+                status.configure(text="A target's end time has already passed. Fix its times first.", fg=C_BAD)
+                return
+            if first - now > timedelta(hours=12):
+                status.configure(text=f"The telescope only accepts a schedule within 12 hours of its start. Send this "
+                                      f"after {fmt_time(first - timedelta(hours=12))}.", fg=C_BAD)
+                return
+            try:
+                sched = dc.build_schedule(name_e.get().strip() or "My schedule",
+                                          [dict(t, start=t["start"].timestamp(), end=t["end"].timestamp())
+                                           for t in tasks], lat, lon, place, model, af.get())
+            except dc.ControlError as ex:
+                status.configure(text=str(ex), fg=C_BAD)
+                return
+            send_b.configure(state="disabled")
+            status.configure(text="Sending to the telescope...", fg=C_TEXT)
+
+            def work():
+                if existing:
+                    self.control.delete_schedule(existing["id"])
+                self.control.sync_schedule(sched)
+
+            def done(res):
+                if not d.winfo_exists():
+                    return
+                send_b.configure(state="normal")
+                if isinstance(res, Exception):
+                    extra = ("\nThe old version was removed; fix the problem and send again." if existing else "")
+                    status.configure(text=self.err_text(res) + extra, fg=C_BAD)
+                    return
+                d.destroy()
+                if on_saved:
+                    on_saved()
+            self.run_bg(work, done)
+
+        lb.bind("<<ListboxSelect>>", on_select)
+        if tasks:
+            redraw(tasks[0])
+        d.grab_set()
+
+    def schedule_actions(self, text, sch, ip, refresh):
+        """Edit / Delete buttons inside the schedule list (Full Control only)."""
+        if not self.in_control(ip) or sch["state"] == 2:
+            return
+        row = tk.Frame(text, bg=C_PANEL)
+        if sch["state"] in (0, 1):
+            self.btn(row, "Edit", lambda: self.open_schedule_editor(ip, sch, refresh), size=9).pack(side="left", padx=2)
+
+        def delete():
+            def go():
+                self.run_bg(lambda: self.control.delete_schedule(sch["id"]),
+                            lambda r: self.info("Couldn't delete", self.err_text(r), kind="error")
+                            if isinstance(r, Exception) else refresh())
+            self.confirm("Delete schedule?", f"Delete \"{sch['name'] or 'Untitled schedule'}\" from the telescope?",
+                         "Delete", go)
+        self.btn(row, "Delete", delete, size=9).pack(side="left", padx=2)
+        text.window_create("end", window=row, padx=10)
+
+    # ------------------------------------------------------------------ gallery
+
+    def show_gallery(self, ip):
+        self.clear_screen()
+        name = self.cameras.get(ip, "DWARF Telescope")
+        self.root.title(f"Deep Sky Dwarf  -  Gallery  -  {name} ({ip})")
+        back_b, back_item = self.add_button("←  Back to Live View", lambda: self.show_viewer(ip), 12,
+                                            padx=16, pady=6)
+        title = self.add_text(f"Gallery   ·   {name}", 18, C_TEXT, bold=True)
+        ref_b, ref_item = self.add_button("Refresh", lambda: load(), 12, kind="accent", padx=18, pady=6)
+        fold_b, fold_item = self.add_button("Open Folder", lambda: self.open_pictures(), 12, padx=14, pady=6)
+        status = self.add_text("", 12, C_DIM)
+        outer = tk.Frame(self.canvas, bg=C_PANEL, highlightthickness=1, highlightbackground=C_LINE)
+        inner_cv = tk.Canvas(outer, bg=C_PANEL, highlightthickness=0)
+        bar = tk.Scrollbar(outer, command=inner_cv.yview)
+        inner_cv.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        inner_cv.pack(side="left", fill="both", expand=True)
+        grid = tk.Frame(inner_cv, bg=C_PANEL)
+        inner_cv.create_window(0, 0, window=grid, anchor="nw")
+        grid.bind("<Configure>", lambda e: inner_cv.configure(scrollregion=inner_cv.bbox("all")))
+        inner_cv.bind_all("<MouseWheel>", lambda e: inner_cv.yview_scroll(int(-e.delta / 120), "units")
+                          if inner_cv.winfo_exists() else None)
+        outer_item = self.canvas.create_window(0, 0, window=outer, anchor="nw")
+        self.items.append(outer_item)
+        self.widgets.append(outer)
+        thumbs = {}
+        sessions = []
+        gen = time.time()
+        self._gallery_gen = gen
+
+        def layout():
+            w, h = self.size()
+            self.canvas.coords(back_item, 110, 32)
+            self.canvas.coords(title, w / 2, 32)
+            self.canvas.coords(ref_item, w - 70, 32)
+            self.canvas.coords(fold_item, w - 190, 32)
+            self.canvas.coords(status, w / 2, 70)
+            self.canvas.coords(outer_item, 30, 92)
+            self.canvas.itemconfigure(outer_item, width=max(w - 60, 100), height=max(h - 92 - 40, 100))
+            relayout()
+
+        def relayout():
+            if not sessions:
+                return
+            w = max(self.size()[0] - 100, 300)
+            cols = max(1, int(w // 250))
+            for i, card in enumerate(grid.winfo_children()):
+                r, c = divmod(i, cols)
+                card.grid(row=r, column=c, padx=10, pady=10, sticky="n")
+
+        def card(s):
+            f = tk.Frame(grid, bg="#101b35", highlightthickness=1, highlightbackground=C_LINE)
+            pic = tk.Label(f, text="Loading...", bg="#050914", fg=C_DIM, width=28, height=9, font=(FONT, 9))
+            pic.pack(padx=6, pady=6)
+            self.lbl(f, s["target"], 12, C_TEXT, True, wraplength=220).pack(anchor="w", padx=8)
+            when = datetime.fromtimestamp(s["time"]).strftime("%b %d, %Y  %I:%M %p") if s["time"] else ""
+            bits = []
+            if s.get("stacked"):
+                bits.append(f"{s['stacked']} x {s.get('exp') or '?'} s stacked")
+            if s.get("gain"):
+                bits.append(f"gain {s['gain']}")
+            if s.get("filter"):
+                bits.append(str(s["filter"]))
+            self.lbl(f, when, 9, C_DIM).pack(anchor="w", padx=8)
+            self.lbl(f, "  ·  ".join(bits), 9, C_DIM, wraplength=220, justify="left").pack(anchor="w", padx=8)
+            row = tk.Frame(f, bg="#101b35")
+            row.pack(anchor="w", padx=6, pady=8)
+            self.btn(row, "View", lambda: self.view_image(ip, s, thumbs.get(s["thumb"])), size=9).pack(side="left", padx=2)
+            self.btn(row, "Save to PC", lambda: save(s), size=9).pack(side="left", padx=2)
+            f._pic = pic
+            return f
+
+        def save(s):
+            dest = self.pictures_folder() / "".join(ch for ch in s["target"] if ch not in '\\/:*?"<>|').strip()
+
+            def work():
+                saved = [dal.download(ip, s["file"], dest)]
+                if s.get("thumb"):
+                    try:
+                        saved.append(dal.download(ip, s["thumb"], dest))
+                    except Exception:
+                        pass
+                return saved
+            self.canvas.itemconfigure(status, text=f"Saving {s['target']}...")
+            self.run_bg(work, lambda r: self.canvas.itemconfigure(
+                status, text=(f"Couldn't save: {r}" if isinstance(r, Exception)
+                              else f"Saved to Pictures > Deep Sky Dwarf > {dest.name}")))
+
+        def load():
+            for wdg in grid.winfo_children():
+                wdg.destroy()
+            sessions.clear()
+            self.canvas.itemconfigure(status, text="Reading the photos stored on the telescope...")
+
+            def done(res):
+                if self._gallery_gen != gen:
+                    return
+                if isinstance(res, Exception):
+                    self.canvas.itemconfigure(status, text="Couldn't read the gallery. Is the telescope on and on Wi-Fi?")
+                    return
+                sessions.extend(res)
+                self.canvas.itemconfigure(status, text=f"{len(res)} astro sessions on the telescope" if res else
+                                          "No astro photos on the telescope yet.")
+                cards = [card(s) for s in res]
+                relayout()
+                for s, c in zip(res, cards):
+                    if s.get("thumb"):
+                        self.run_bg(lambda s=s: dal.fetch_bytes(ip, s["thumb"]),
+                                    lambda r, s=s, c=c: show_thumb(r, s, c))
+            self.run_bg(lambda: dal.list_sessions(ip), done)
+
+        def show_thumb(data, s, c):
+            if self._gallery_gen != gen or not c.winfo_exists():
+                return
+            if isinstance(data, Exception):
+                c._pic.configure(text="No preview")
+                return
+            try:
+                img = Image.open(io.BytesIO(data)).convert("RGB")
+                thumbs[s["thumb"]] = img.copy()
+                img.thumbnail((220, 150))
+                ph = ImageTk.PhotoImage(img)
+                c._pic.configure(image=ph, text="", width=220, height=150)
+                c._pic.image = ph
+            except Exception:
+                c._pic.configure(text="No preview")
+
+        self.layout = layout
+        layout()
+        load()
+
+    def view_image(self, ip, s, thumb_img):
+        d = self.dialog(s["target"], 1000, 760)
+        holder = self.lbl(d, "Loading the full image...", 11, C_DIM)
+        holder.pack(fill="both", expand=True, padx=10, pady=10)
+        info = self.lbl(d, "", 10, C_DIM)
+        info.pack(pady=(0, 10))
+
+        def show(img, note=""):
+            if not d.winfo_exists():
+                return
+            img = img.convert("RGB")
+            img.thumbnail((960, 680))
+            ph = ImageTk.PhotoImage(img)
+            holder.configure(image=ph, text="")
+            holder.image = ph
+            info.configure(text=note or f"{s['target']}   {s.get('width') or ''} x {s.get('height') or ''}")
+
+        def work():
+            return Image.open(io.BytesIO(dal.fetch_bytes(ip, s["file"], timeout=120)))
+
+        def done(res):
+            if isinstance(res, Exception):
+                if thumb_img is not None:
+                    show(thumb_img, "Showing the preview (the full file couldn't be opened here; use Save to PC).")
+                elif d.winfo_exists():
+                    holder.configure(text="Couldn't open this image. Use Save to PC and open it in your editor.")
+                return
+            show(res)
+        self.run_bg(work, done)
+
+    def open_pictures(self):
+        try:
+            os.startfile(str(self.pictures_folder()))
+        except Exception:
+            pass
