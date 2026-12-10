@@ -158,7 +158,7 @@ def log_path():
 
 
 CMD_NAMES = {v[1]: k for k, v in C.items()}
-CMD_NAMES.update({15201: "notify battery", 15202: "notify charging", 15203: "notify storage",
+CMD_NAMES.update({15200: "notify tele/wide matching", 15201: "notify battery", 15202: "notify charging", 15203: "notify storage",
                   15208: "notify capture state", 15209: "notify progress", 15210: "notify calibration",
                   15211: "notify goto", 15212: "notify tracking", 15243: "notify temperature",
                   15234: "notify stream type", 15255: "notify exposure countdown",
@@ -424,6 +424,12 @@ class ControlSession:
             if _str(f, 2):
                 self.state["goto_target"] = _str(f, 2)
             changed = "goto"
+        elif cmd == 15200:
+            # where the telephoto's view sits in the wide-angle picture (the telescope's own matching)
+            box = tuple(_int(f, i, bits=32) for i in (1, 2, 3, 4))
+            if box[2] > 0 and box[3] > 0:
+                self.state["tele_box"] = box
+                self.log.write(f"   telephoto box in wide view: x {box[0]}, y {box[1]}, {box[2]} x {box[3]}")
         elif cmd == 15212:
             self._tracking_notice_at = time.time()
             self.state["tracking"] = _int(f, 1, bits=32) == 1          # OPERATION_STATE_RUNNING

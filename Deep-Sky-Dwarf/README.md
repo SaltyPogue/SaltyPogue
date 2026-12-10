@@ -44,6 +44,9 @@ WATCH ONLY (default)
   progress), schedules (view only) and gallery. You keep using the
   phone app to control the telescope.
   Live view needs LIVE open in the DWARFLAB app.
+  On the Wide Angle view a gold box marks what the telephoto will see
+  (worked out from the two lenses; the telescope's own position is used
+  when it sends one).
 
 FULL CONTROL
   This PC drives the telescope. The telescope accepts only one controller,

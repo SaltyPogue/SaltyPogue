@@ -52,7 +52,7 @@ from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.10"
+APP_VERSION = "2.11"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -66,6 +66,16 @@ LENSES = {
     "tele": ("Telephoto", "/ch0/stream0", "/mainstream"),
     "wide": ("Wide Angle", "/ch1/stream0", "/secondstream"),
 }
+# How much of the wide-angle picture the telephoto sees (fraction of width, height), centred.
+# From the official fields of view: DWARF mini tele 2.14 x 1.20 deg, wide 45.06 x 25.93 deg (DWARFLAB spec
+# table); DWARF 3 tele 2.93 x 1.65 deg (IMX678 at 150 mm), wide ~45.1 x 26.3 deg (IMX307 at 6.7 mm).
+def _fov_frac(tele_h, tele_v, wide_h, wide_v):
+    t = lambda a: math.tan(math.radians(a / 2))
+    return t(tele_h) / t(wide_h), t(tele_v) / t(wide_v)
+
+
+TELE_IN_WIDE = {"DWARF mini": _fov_frac(2.14, 1.20, 45.06, 25.93),
+                "DWARF 3": _fov_frac(2.93, 1.65, 45.1, 26.3)}
 MJPEG_PORT = 8092      # the telescope's HTTP JPEG stream (used when a lens isn't sending RTSP)
 HTTP_OPTIONS = "fflags;nobuffer|flags;low_delay"
 
@@ -888,6 +898,13 @@ class App(ControlUI):
         frame_box = self.canvas.create_rectangle(0, 0, 0, 0, outline="#2a3b66", width=1)
         self.items.append(frame_box)
         message = self.add_text("", 15, C_TEXT, width=640)
+        # outline of what the telephoto sees, drawn over the wide-angle picture
+        self._tele_box = {
+            "rect": self.canvas.create_rectangle(0, 0, 0, 0, outline="#f2c14e", width=2, state="hidden"),
+            "label": self.canvas.create_text(0, 0, text="Telephoto view", fill="#f2c14e", font=(FONT, 9, "bold"),
+                                             anchor="s", state="hidden"),
+        }
+        self.items += list(self._tele_box.values())
         lock_main = self.add_text("", 17, "#ff3b3b", bold=True)
         lock_sub = self.add_text("", 11, C_TEXT)
         self._lock = {"main": lock_main, "sub": lock_sub, "shown": None}
@@ -1258,6 +1275,7 @@ class App(ControlUI):
         self.reader.start()
         self.last_frame_id = -1
         self.canvas.itemconfigure(self.video_item, state="hidden")
+        self._hide_tele_box()
 
     def stop_stream(self):
         if self.reader:
@@ -1287,6 +1305,7 @@ class App(ControlUI):
                 self.canvas.itemconfigure(v["live"], text="Reconnecting...", fill=C_WARN_TXT)
         else:
             self.canvas.itemconfigure(self.video_item, state="hidden")
+            self._hide_tele_box()
             if reader.state == "connecting":
                 msg = f"Connecting to the {lens_name} camera..."
             else:
@@ -1354,6 +1373,44 @@ class App(ControlUI):
         rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
         self.video_photo = ImageTk.PhotoImage(Image.fromarray(rgb))
         self.canvas.itemconfigure(self.video_item, image=self.video_photo)
+        self._place_tele_box(fw, fh, nw, nh)
+
+    def _tele_box_frac(self, fw, fh):
+        """(left, top, width, height) of the telephoto's view as fractions of the wide picture.
+        Uses the telescope's own matching box when it sends one (notice 15200), otherwise the
+        centred box from the two lenses' fields of view."""
+        st = self.control.state if self.in_control(self.current_ip) else {}
+        m = st.get("tele_box")
+        if m:
+            x, y, w, h = m
+            ref_w, ref_h = (fw, fh) if x + w <= fw and y + h <= fh else (1920, 1080)
+            if 0 < w <= ref_w and 0 < h <= ref_h and x + w <= ref_w and y + h <= ref_h:
+                return x / ref_w, y / ref_h, w / ref_w, h / ref_h
+        model = self.cameras.get(self.current_ip, "")
+        fx, fy = TELE_IN_WIDE.get(model, TELE_IN_WIDE["DWARF 3"])
+        return (1 - fx) / 2, (1 - fy) / 2, fx, fy
+
+    def _place_tele_box(self, fw, fh, nw, nh):
+        tb = getattr(self, "_tele_box", None)
+        if not tb:
+            return
+        if self.lens != "wide":
+            self._hide_tele_box()
+            return
+        cx, cy = self.canvas.coords(self.video_item)[:2]
+        left, top = cx - nw / 2, cy - nh / 2
+        l, t, w, h = self._tele_box_frac(fw, fh)
+        x0, y0 = left + l * nw, top + t * nh
+        x1, y1 = x0 + max(w * nw, 6), y0 + max(h * nh, 4)
+        self.canvas.coords(tb["rect"], x0, y0, x1, y1)
+        self.canvas.coords(tb["label"], (x0 + x1) / 2, y0 - 3)
+        for item in tb.values():
+            self.canvas.itemconfigure(item, state="normal")
+            self.canvas.tag_raise(item)
+
+    def _hide_tele_box(self):
+        for item in (getattr(self, "_tele_box", None) or {}).values():
+            self.canvas.itemconfigure(item, state="hidden")
 
     def save_picture(self):
         if not self.reader:
