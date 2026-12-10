@@ -993,8 +993,8 @@ def encode_schedule(s, device_id):
     start = min(t["startTime"] for t in s["tasks"])
     end = max(t["endTime"] for t in s["tasks"])
     tasks = b"".join(
-        f_msg(13, f_str(1, s["id"]) + f_str(2, json.dumps(t, ensure_ascii=False)) +
-              f_str(7, str(uuid.uuid4())) + f_int(10, 2))
+        f_msg(13, f_str(1, s["id"]) + f_str(2, json.dumps(t, ensure_ascii=False)) + f_int(5, now) + f_int(6, now) +
+              f_str(7, str(uuid.uuid4())) + f_int(9, 1) + f_int(10, 2))      # param_version 1, like the official app
         for t in s["tasks"])
     msg = (f_str(1, s["id"]) + f_str(2, s["name"]) + f_int(3, device_id) + f_int(5, start) + f_int(6, end) +
            f_int(8, now) + f_int(9, now) + f_int(10, 1) + tasks + f_int(15, 1) +
