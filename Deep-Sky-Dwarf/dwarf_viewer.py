@@ -52,7 +52,7 @@ from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.11"
+APP_VERSION = "2.12"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -719,6 +719,7 @@ class App(ControlUI):
             11, C_DIM, width=760)
         search_btn = RoundButton(self, "Search Again", self._rescan, 170)
         manual_btn = RoundButton(self, "Type in an Address", self.ask_address, 210)
+        plan_btn = RoundButton(self, "Plan a Night", self.show_plans, 170)
         set_btn = RoundButton(self, "Settings", lambda: self.open_settings(), 130)
         help_btn = RoundButton(self, "Help", self.show_help, 100)
 
@@ -772,10 +773,11 @@ class App(ControlUI):
                 x = w / 2 + (col - (in_row - 1) / 2) * 260
                 y = h * 0.59 + row * 150
                 self.canvas.coords(item, x, y)
-            search_btn.place(w / 2 - 290, h - 112)
-            manual_btn.place(w / 2 - 80, h - 112)
-            set_btn.place(w / 2 + 110, h - 112)
-            help_btn.place(w / 2 + 240, h - 112)
+            search_btn.place(w / 2 - 380, h - 112)
+            manual_btn.place(w / 2 - 170, h - 112)
+            plan_btn.place(w / 2 + 50, h - 112)
+            set_btn.place(w / 2 + 240, h - 112)
+            help_btn.place(w / 2 + 370, h - 112)
             self.canvas.coords(tip, w / 2, h - 62)
 
         self.layout = layout

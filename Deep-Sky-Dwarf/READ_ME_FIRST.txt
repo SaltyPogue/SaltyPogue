@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.11
+DEEP SKY DWARF  2.12
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -32,6 +32,28 @@ A welcome guide walks you through it:
 3. Set your location (needed for GoTo, calibration and schedules).
    If Stellarium is installed and running, "Get from Stellarium" fills it in.
 Then click your telescope.
+
+
+PLAN A NIGHT (no telescope needed)
+-------------------------
+On the home screen, click "Plan a Night", then "+ New Plan".
+  * Pick which telescope it's for (DWARF mini or DWARF 3) and the night
+    (tonight up to six nights ahead).
+  * Add targets with "+ Stellarium selection" (whatever is selected in
+    Stellarium right now) or "+ Add target" (Atlas: Messier list,
+    Stellarium search, typed coordinates). Set times, exposure, gain,
+    filter and frames as usual, then click Save Plan.
+  * Plans are saved on this PC (%APPDATA%\DWARF Live Viewer\
+    planned_schedules.json).
+  * The telescope only accepts a schedule within 12 hours of its first
+    target. When Full Control connects to a telescope of the same model,
+    every plan that's inside that window is sent by itself, and the app
+    tells you. While Full Control stays on, plans are sent as they come
+    into their window.
+  * The plan list shows each plan's status: Waiting (too early, with the
+    time it can be sent), Ready, Sent, or Missed (it ended unsent).
+  * In the normal schedule editor, "Save as Plan" keeps a schedule for
+    later if it's more than 12 hours away.
 
 
 TWO MODES

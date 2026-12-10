@@ -20,6 +20,7 @@ import dwarf_album as dal
 import dwarf_atlas as da
 import dwarf_control as dc
 import dwarf_errors
+import dwarf_plans as dp
 import dwarf_schedule as ds
 from theme import (FONT, C_TEXT, C_DIM, C_BTN, C_BTN_HOVER, C_ACCENT, C_ACCENT_HOVER, C_PANEL, C_FIELD,
                    C_LINE, C_GOOD, C_WARN, C_BAD)
@@ -350,7 +351,128 @@ class ControlUI:
             self._on_status(ip, dict(res.state), time.time())
             if then:
                 then()
+            self.push_ready_plans(ip)
+            self._plan_watch(ip)
         self.run_bg(work, done)
+
+    # ----- plans made on this PC, sent when the telescope is connected
+
+    def default_plan_model(self):
+        models = {"mini" if "mini" in n.lower() else "dwarf3" for n in self.cameras.values() if "DWARF" in n}
+        return models.pop() if len(models) == 1 else "dwarf3"
+
+    def push_ready_plans(self, ip):
+        """Send every saved plan for this telescope's model that is within 12 hours of starting."""
+        if not self.in_control(ip) or getattr(self, "_pushing_plans", False):
+            return
+        ctl = self.control
+        ready = dp.ready_for(ctl.model)
+        if not ready:
+            return
+        self._pushing_plans = True
+        lat, lon, place, tz = self.location()
+
+        def work():
+            results = []
+            for p in ready:
+                try:
+                    sched = dc.build_schedule(p["name"], [dict(t, start=t["start"].timestamp(),
+                                                               end=t["end"].timestamp()) for t in p["tasks"]],
+                                              lat, lon, place, ctl.model, p.get("autofocus", True))
+                    ctl.sync_schedule(sched)
+                    dp.mark(p["id"], status="sent", sent_at=datetime.now().strftime("%b %d at %I:%M %p"),
+                            sent_to=ip, last_error=None)
+                    ctl.log.write(f"   saved plan '{p['name']}' sent to the telescope")
+                    results.append((p, None))
+                except Exception as e:
+                    dp.mark(p["id"], last_error=str(e))
+                    ctl.log.write(f"!! saved plan '{p['name']}' not sent: {e}")
+                    results.append((p, e))
+            return results
+
+        def done(res):
+            self._pushing_plans = False
+            if isinstance(res, Exception) or not res:
+                return
+            ok = [p for p, e in res if e is None]
+            bad = [(p, e) for p, e in res if e is not None]
+            lines = []
+            if ok:
+                lines.append("Sent to the telescope:\n" + "\n".join(
+                    f"  \u2022 {p['name']}  (starts {fmt_time(dp.first_start(p))})" for p in ok))
+            if bad:
+                lines.append("Not sent:\n" + "\n".join(f"  \u2022 {p['name']}: {self.err_text(e)}" for p, e in bad))
+            self.info("Saved plans", "\n\n".join(lines) + ("\n\nThey run on the telescope by themselves; see "
+                                                           "Schedules." if ok else ""),
+                      kind="info" if not bad else "warn")
+        self.run_bg(work, done)
+
+    def _plan_watch(self, ip):
+        """While Full Control stays on, send plans as they come within their 12-hour window."""
+        if not self.in_control(ip):
+            return
+        self.push_ready_plans(ip)
+        self.root.after(60_000, lambda: self._plan_watch(ip))
+
+    def show_plans(self):
+        d = self.dialog("Planned nights", 860, 560)
+        top = tk.Frame(d, bg=C_PANEL)
+        top.pack(fill="x", padx=16, pady=(14, 4))
+        self.lbl(top, "Planned nights", 16, C_TEXT, True).pack(side="left")
+        self.lbl(d, "Plan schedules here without the telescope, using Stellarium or the Atlas. Each plan is saved "
+                    "on this PC and sent to the telescope by itself when Full Control connects, once it's within "
+                    "12 hours of starting (the earliest the telescope accepts it).", 10, C_DIM,
+                 wraplength=800, justify="left").pack(anchor="w", padx=16)
+        lb = tk.Listbox(d, font=(FONT, 11), bg=C_FIELD, fg=C_TEXT, selectbackground=C_BTN_HOVER, relief="flat",
+                        highlightthickness=0, activestyle="none", exportselection=False, height=10)
+        lb.pack(fill="both", expand=True, padx=16, pady=8)
+        info = self.lbl(d, "", 10, C_DIM, wraplength=800, justify="left")
+        info.pack(anchor="w", padx=16)
+        row = tk.Frame(d, bg=C_PANEL)
+        row.pack(fill="x", padx=16, pady=12)
+        plans = []
+
+        def refresh():
+            plans[:] = sorted(dp.load(), key=lambda p: dp.first_start(p) or datetime.max)
+            lb.delete(0, "end")
+            for p in plans:
+                head, _ = dp.describe(p)
+                mark = {"sent": "\u2713", "missed": "\u2715", "ready": "\u25b6", "waiting": "\u25f7"}[dp.state(p)]
+                lb.insert("end", f"  {mark}  {head}")
+            info.configure(text="No plans yet. Click + New Plan." if not plans else "Select a plan to see its status.")
+
+        def chosen():
+            s = lb.curselection()
+            return plans[s[0]] if s else None
+
+        def on_select(_=None):
+            p = chosen()
+            if p:
+                head, line = dp.describe(p)
+                info.configure(text=line, fg={"missed": C_BAD, "ready": C_GOOD}.get(dp.state(p), C_DIM))
+
+        def new():
+            self.open_schedule_editor(None, plan=dp.new_plan("", self.default_plan_model(), []), on_saved=refresh)
+
+        def edit():
+            p = chosen()
+            if p:
+                self.open_schedule_editor(None, plan=p, on_saved=refresh)
+
+        def delete():
+            p = chosen()
+            if p:
+                self.confirm("Delete plan?", f"Delete the plan \"{p['name']}\" from this PC?\n"
+                             "(If it was already sent, it stays on the telescope.)", "Delete",
+                             lambda: (dp.delete(p["id"]), refresh()))
+
+        self.btn(row, "+ New Plan", new, "accent", 11).pack(side="left")
+        self.btn(row, "Edit", edit, size=11).pack(side="left", padx=6)
+        self.btn(row, "Delete", delete, size=11).pack(side="left")
+        self.btn(row, "Close", d.destroy, size=11).pack(side="right")
+        lb.bind("<<ListboxSelect>>", on_select)
+        lb.bind("<Double-Button-1>", lambda e: edit())
+        refresh()
 
     def release_control(self, quiet=False):
         self.drive_stop()
@@ -1072,15 +1194,23 @@ class ControlUI:
 
     # ------------------------------------------------------------------ schedule editor
 
-    def open_schedule_editor(self, ip, existing=None, on_saved=None):
-        if not self.in_control(ip):
+    def open_schedule_editor(self, ip=None, existing=None, on_saved=None, plan=None):
+        """Edit a schedule. With a telescope in Full Control it can be sent straight away; with plan= (or no
+        telescope) it is a plan saved on this PC and sent automatically later (see dwarf_plans)."""
+        plan_mode = plan is not None or ip is None
+        connected = ip is not None and self.in_control(ip)
+        if not plan_mode and not connected:
             self.info("Full Control needed", "Turn on Full Control to create or change schedules.", kind="warn")
             return
         loc = self.location()
         lat, lon, place, tz = loc
-        model = self.control.model
-        d = self.dialog("Edit schedule" if existing else "New schedule", 980, 640)
-        tasks = []
+        model_v = tk.StringVar(value=dp.MODELS[(plan or {}).get("model") or
+                                               (self.control.model if connected else self.default_plan_model())])
+        model_of = lambda: next(k for k, v in dp.MODELS.items() if v == model_v.get())
+        title = ("Edit plan" if plan and plan.get("tasks") else "Plan a night") if plan_mode else \
+            ("Edit schedule" if existing else "New schedule")
+        d = self.dialog(title, 1000, 660)
+        tasks = [dict(t) for t in plan["tasks"]] if plan else []
         if existing:
             for t in existing["tasks"]:
                 p = t.get("params", {})
@@ -1097,9 +1227,15 @@ class ControlUI:
         head = tk.Frame(d, bg=C_PANEL)
         head.pack(fill="x", padx=16, pady=(14, 6))
         self.lbl(head, "Schedule name", 11, C_TEXT, True).pack(side="left")
-        name_e = self.entry(head, 28, existing["name"] if existing else datetime.now().strftime("Night of %b %d"))
+        default_name = (plan or {}).get("name") or (existing["name"] if existing else
+                                                    datetime.now().strftime("Night of %b %d"))
+        name_e = self.entry(head, 24, default_name)
         name_e.pack(side="left", padx=8, ipady=2)
-        af = tk.BooleanVar(value=bool((existing or {}).get("params", {}).get("focusMode", 1)))
+        if plan_mode:
+            self.lbl(head, "For", 11, C_TEXT, True).pack(side="left", padx=(8, 4))
+            self.option(head, model_v, list(dp.MODELS.values()), 11).pack(side="left")
+        af = tk.BooleanVar(value=plan["autofocus"] if plan else
+                           bool((existing or {}).get("params", {}).get("focusMode", 1)))
         tk.Checkbutton(head, text="Autofocus before each target", variable=af, font=(FONT, 10), bg=C_PANEL,
                        fg=C_TEXT, selectcolor=C_FIELD, activebackground=C_PANEL, activeforeground=C_TEXT).pack(side="left", padx=14)
 
@@ -1114,7 +1250,8 @@ class ControlUI:
         brow = tk.Frame(left, bg=C_PANEL)
         brow.pack(fill="x")
         self.btn(brow, "+ Add target", lambda: add(), "accent").pack(side="left")
-        self.btn(brow, "Remove", lambda: remove()).pack(side="left", padx=6)
+        self.btn(brow, "+ Stellarium selection", lambda: add_from_stellarium()).pack(side="left", padx=6)
+        self.btn(brow, "Remove", lambda: remove()).pack(side="left")
 
         right = tk.Frame(body, bg=C_PANEL, width=400)
         right.pack(side="left", fill="y", padx=(16, 0))
@@ -1125,13 +1262,16 @@ class ControlUI:
         t_vis.pack(anchor="w", pady=(0, 8))
         g = tk.Frame(right, bg=C_PANEL)
         g.pack(anchor="w")
+        nights = ["Tonight", "Tomorrow night"] + [
+            (datetime.now() + timedelta(days=k)).strftime("%a %b %d").replace(" 0", " ") for k in range(2, 7)] \
+            if plan_mode else ["Tonight", "Tomorrow night"]
         day_v = tk.StringVar(value="Tonight")
         start_e, end_e = self.entry(g, 10), self.entry(g, 10)
         exp_v, gain_v = tk.StringVar(value="30"), tk.StringVar(value="80")
         filt_v, frames_v = tk.StringVar(value=dc.FILTERS[0][2]), tk.StringVar(value="100")
-        rows = (("Night", self.option(g, day_v, ["Tonight", "Tomorrow night"], 14)),
+        rows = (("Night", self.option(g, day_v, nights, 14)),
                 ("Start", start_e), ("End", end_e),
-                ("Exposure (s)", self.option(g, exp_v, [n for n, _ in dc.exposures_for(model)], 8)),
+                ("Exposure (s)", self.option(g, exp_v, [n for n, _ in dc.exposures_for("mini")], 8)),
                 ("Gain", self.option(g, gain_v, [str(x) for x in dc.GAINS], 8)),
                 ("Filter", self.option(g, filt_v, [x[2] for x in dc.FILTERS], 14)),
                 ("Frames", tk.Spinbox(g, from_=1, to=9999, textvariable=frames_v, width=8, font=(FONT, 11),
@@ -1150,20 +1290,29 @@ class ControlUI:
 
         foot = tk.Frame(d, bg=C_PANEL)
         foot.pack(fill="x", padx=16, pady=12)
-        status = self.lbl(foot, "The telescope accepts a schedule up to 12 hours before it starts. Keep it on and "
-                                "on Wi-Fi; it wakes up for each target.", 9, C_DIM, wraplength=560, justify="left")
+        status = self.lbl(foot, ("Saved on this PC. It's sent to the telescope by itself when Full Control "
+                                 "connects, once it's within 12 hours of starting." if plan_mode else
+                                 "The telescope accepts a schedule up to 12 hours before it starts. Keep it on and "
+                                 "on Wi-Fi; it wakes up for each target."), 9, C_DIM, wraplength=520, justify="left")
         status.pack(side="left")
         self.btn(foot, "Cancel", d.destroy).pack(side="right")
-        send_b = self.btn(foot, "Send to Telescope", lambda: send(), "accent", 12)
+        send_b = self.btn(foot, "Save Plan" if plan_mode else "Send to Telescope",
+                          lambda: save_plan() if plan_mode else send(), "accent", 12)
         send_b.pack(side="right", padx=8)
+        if not plan_mode:
+            self.btn(foot, "Save as Plan", lambda: save_plan(), size=11).pack(side="right")
         sel = {"i": None}
 
         def night_base(label):
             now = datetime.now()
             base = now if now.hour >= 12 else now - timedelta(days=1)
-            if label == "Tomorrow night":
-                base += timedelta(days=1)
-            return base.date()
+            k = nights.index(label) if label in nights else 0
+            return (base + timedelta(days=k)).date()
+
+        def night_of(dt):
+            """The label of the night a time belongs to (times before noon belong to the night before)."""
+            k = ((dt - timedelta(hours=12)).date() - night_base("Tonight")).days
+            return nights[k] if 0 <= k < len(nights) else nights[0]
 
         def to_dt(text, label):
             base = night_base(label)
@@ -1176,7 +1325,8 @@ class ControlUI:
             tasks.sort(key=lambda t: t["start"] or datetime.max)
             lb.delete(0, "end")
             for i, t in enumerate(tasks, 1):
-                lb.insert("end", f"  {i}. {t['name']}   {fmt_time(t['start'])} - {fmt_time(t['end'])}   "
+                day = f"{t['start'] - timedelta(hours=12):%a}  " if plan_mode and t["start"] else ""
+                lb.insert("end", f"  {i}. {t['name']}   {day}{fmt_time(t['start'])} - {fmt_time(t['end'])}   "
                                  f"{t['frames']} x {t['exposure']} s")
             if select is not None and select in tasks:
                 i = tasks.index(select)
@@ -1188,8 +1338,7 @@ class ControlUI:
             t = tasks[i]
             t_name.configure(text=t["name"] + (f"  ({t['common']})" if t.get("common") and t["common"] != t["name"] else ""))
             t_vis.configure(text=da.describe_visibility(t, lat, lon))
-            day_v.set("Tomorrow night" if (t["start"] - timedelta(hours=12)).date() > night_base("Tonight")
-                      else "Tonight")
+            day_v.set(night_of(t["start"]))
             for e_, v in ((start_e, fmt_time(t["start"])), (end_e, fmt_time(t["end"]))):
                 e_.delete(0, "end")
                 e_.insert(0, v)
@@ -1228,8 +1377,10 @@ class ControlUI:
             t = t or (tasks[sel["i"]] if sel["i"] is not None else None)
             if not t:
                 return
-            w = da.tonight(t, lat, lon)
-            now = round5(datetime.now() + timedelta(minutes=10))
+            night = night_base(day_v.get())
+            evening = datetime.combine(night, datetime.min.time()).replace(hour=14)
+            w = da.tonight(t, lat, lon, start=max(datetime.now(), evening).astimezone())
+            now = round5(max(datetime.now(), evening) + timedelta(minutes=10))
             busy_until = max([o["end"] for o in tasks if o is not t] + [now])
             if w:
                 start = max(round5(w["start"].replace(tzinfo=None)), round5(busy_until + timedelta(minutes=5)))
@@ -1242,7 +1393,7 @@ class ControlUI:
                                     fg=C_WARN)
             else:
                 start, end = round5(busy_until + timedelta(minutes=5)), round5(busy_until + timedelta(minutes=65))
-                t_msg.configure(text="This target isn't well placed tonight; check the times.", fg=C_WARN)
+                t_msg.configure(text="This target isn't well placed that night; check the times.", fg=C_WARN)
             t["start"], t["end"] = start, end
             t["frames"] = max(1, int((end - start).total_seconds() * 0.85 / float(t["exposure"])))
             redraw(t)
@@ -1254,15 +1405,64 @@ class ControlUI:
                 redraw(t)
 
         def add():
-            def picked(o):
-                t = {"name": o["name"], "common": o.get("common", ""), "ra": o["ra"], "dec": o["dec"],
-                     "start": None, "end": None, "exposure": exp_v.get() if tasks else "30",
-                     "gain": int(gain_v.get()) if tasks else 80,
-                     "filter_index": 2 if "nebula" in (o.get("kind") or "").lower() or o["name"].lower().startswith("sh2")
-                     else 1, "frames": 100}
-                tasks.append(t)
-                suggest(t)
-            self.open_atlas(picked, parent=d, allow_planets=False, title="Add a target")
+            self.open_atlas(picked_target, parent=d, allow_planets=False, title="Add a target")
+
+        def picked_target(o):
+            t = {"name": o["name"], "common": o.get("common", ""), "ra": o["ra"], "dec": o["dec"],
+                 "start": None, "end": None, "exposure": exp_v.get() if tasks else "30",
+                 "gain": int(gain_v.get()) if tasks else 80,
+                 "filter_index": 2 if "nebula" in (o.get("kind") or "").lower() or o["name"].lower().startswith("sh2")
+                 else 1, "frames": 100}
+            tasks.append(t)
+            suggest(t)
+
+        def save_plan():
+            if sel["i"] is not None and not apply():
+                return
+            if not tasks:
+                status.configure(text="Add at least one target.", fg=C_BAD)
+                return
+            if any(t["end"] <= datetime.now() for t in tasks):
+                status.configure(text="A target's end time has already passed. Fix its times first.", fg=C_BAD)
+                return
+            mdl = model_of() if plan_mode else self.control.model
+            try:                       # check it now, so it won't be refused later
+                dc.build_schedule("check", [dict(t, start=t["start"].timestamp(), end=t["end"].timestamp())
+                                            for t in tasks], lat, lon, place, mdl, af.get())
+            except dc.ControlError as ex:
+                status.configure(text=str(ex), fg=C_BAD)
+                return
+            p = dict(plan) if plan else dp.new_plan("", mdl, [])
+            p.update(name=name_e.get().strip() or "My plan", model=mdl, autofocus=af.get(),
+                     tasks=[dict(t) for t in tasks], status="waiting", sent_at=None, sent_to=None, last_error=None)
+            try:
+                dp.upsert(p)
+            except OSError as ex:
+                status.configure(text=f"Couldn't save the plan: {ex}", fg=C_BAD)
+                return
+            d.destroy()
+            when = dp.sendable_from(p)
+            self.info("Plan saved", f"\"{p['name']}\" is saved on this PC.\n\n" +
+                      ("It's within 12 hours of starting, so it will be sent the next time Full Control connects "
+                       f"to a {dp.MODELS[mdl]}." if dp.state(p) == "ready" else
+                       f"The telescope accepts it from {when:%a %b %d at %I:%M %p}. Connect with Full Control any "
+                       "time after that and it will be sent by itself."))
+            if on_saved:
+                on_saved()
+
+        def add_from_stellarium():
+            t_msg.configure(text="Checking Stellarium for the selected object...", fg=C_TEXT)
+
+            def got(res):
+                if not d.winfo_exists():
+                    return
+                obj, why = res if isinstance(res, tuple) else (None, str(res))
+                if not obj:
+                    t_msg.configure(text=why, fg=C_BAD)
+                    return
+                t_msg.configure(text=f"Added {obj['name']} from Stellarium.", fg=C_GOOD)
+                picked_target(obj)
+            self.run_bg(da.stellarium_selection, got)
 
         def remove():
             i = sel["i"]
@@ -1284,13 +1484,14 @@ class ControlUI:
                 status.configure(text="A target's end time has already passed. Fix its times first.", fg=C_BAD)
                 return
             if first - now > timedelta(hours=12):
-                status.configure(text=f"The telescope only accepts a schedule within 12 hours of its start. Send this "
-                                      f"after {fmt_time(first - timedelta(hours=12))}.", fg=C_BAD)
+                status.configure(text=f"The telescope only accepts a schedule within 12 hours of its start "
+                                      f"(after {fmt_time(first - timedelta(hours=12))}). Click Save as Plan and it "
+                                      "will be sent by itself then.", fg=C_BAD)
                 return
             try:
                 sched = dc.build_schedule(name_e.get().strip() or "My schedule",
                                           [dict(t, start=t["start"].timestamp(), end=t["end"].timestamp())
-                                           for t in tasks], lat, lon, place, model, af.get())
+                                           for t in tasks], lat, lon, place, self.control.model, af.get())
             except dc.ControlError as ex:
                 status.configure(text=str(ex), fg=C_BAD)
                 return
