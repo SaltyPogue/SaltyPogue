@@ -53,7 +53,7 @@ from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.16"
+APP_VERSION = "2.17"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -95,7 +95,6 @@ C_PANEL = "#1a1a1d"
 C_LINE = "#2e2e33"
 C_GOOD = "#2fd08a"
 C_WARN_TXT = "#f2c14e"
-C_LIVE_BG = ("#2a1530", "#3a1d42")    # purple of the live screen, top -> bottom
 
 FONT = "Segoe UI"
 SPLASH_SECONDS = 3         # how long the splash screen shows at start-up
@@ -399,16 +398,149 @@ _rb_ids = __import__("itertools").count(1)
 # --------------------------------------------------------------------------- space background
 
 def make_space_background(w, h, style="home"):
-    """Flat backgrounds in the style of the DWARFLAB app: near-black for most screens, a soft purple
-    gradient for the live screen. (Name kept from the earlier starfield version.)"""
+    """Procedural starfield with soft nebula clouds. Looks the same at any window size."""
     w, h = max(int(w), 2), max(int(h), 2)
-    ny = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None, None]
-    if style == "live":
-        top, bottom = (np.array([int(c[i:i + 2], 16) for i in (1, 3, 5)], np.float32) for c in C_LIVE_BG)
-    else:
-        top, bottom = np.array([20, 20, 22], np.float32), np.array([14, 14, 16], np.float32)
-    img = np.broadcast_to(top + (bottom - top) * ny, (h, w, 3))
+    rng = np.random.default_rng(20261208)
+
+    ny = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+    nx = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
+    img = np.zeros((h, w, 3), np.float32)
+    img[..., 0] = 3 + 5 * ny
+    img[..., 1] = 4 + 7 * ny
+    img[..., 2] = 12 + 20 * ny
+
+    def noise(gh, gw, seed):
+        small = np.random.default_rng(seed).random((gh, gw)).astype(np.float32)
+        return cv2.resize(small, (w, h), interpolation=cv2.INTER_CUBIC)
+
+    texture = np.clip(0.55 * noise(9, 16, 1) + 0.45 * noise(24, 42, 2), 0, 1)
+    aspect = w / h
+    nebulae = [
+        (0.15, 0.28, 0.24, (110, 35, 140)),   # violet
+        (0.85, 0.72, 0.28, (25, 80, 150)),    # blue
+        (0.62, 0.12, 0.17, (150, 45, 60)),    # hydrogen red
+        (0.32, 0.88, 0.20, (25, 105, 115)),   # teal
+    ]
+    for cx, cy, r, col in nebulae:
+        d2 = ((nx - cx) * aspect) ** 2 + (ny - cy) ** 2
+        cloud = np.exp(-d2 / (2 * r * r)) * (0.25 + 0.75 * texture)
+        for c in range(3):
+            img[..., c] += cloud * col[c] * 0.5
+
+    # faint stars
+    n = 2600
+    sx = (rng.random(n) * w).astype(int)
+    sy = (rng.random(n) * h).astype(int)
+    bright = (rng.random(n) ** 3) * 190 + 35
+    tint = rng.random(n)
+    colors = np.stack([
+        np.where(tint < 0.2, 0.80, 1.0),
+        np.where(tint < 0.2, 0.88, np.where(tint > 0.85, 0.92, 1.0)),
+        np.where(tint > 0.85, 0.75, 1.0),
+    ], axis=1)
+    np.add.at(img, (sy, sx), bright[:, None] * colors)
+
+    # brighter stars with a soft glow
+    glow = np.zeros_like(img)
+    m = 45
+    bx = (rng.random(m) * w).astype(int)
+    by = (rng.random(m) * h).astype(int)
+    for x, y in zip(bx, by):
+        rad = int(rng.integers(2, 5))
+        col = (210, 220, 255) if rng.random() > 0.3 else (255, 230, 190)
+        cv2.circle(glow, (int(x), int(y)), rad, col, -1)
+    glow = cv2.GaussianBlur(glow, (0, 0), 3.0)
+    img += glow * 0.8
+    for x, y in zip(bx, by):
+        cv2.circle(img, (int(x), int(y)), 1, (255, 255, 255), -1)
+
     return Image.fromarray(np.clip(img, 0, 255).astype(np.uint8))
+
+
+class SkyAnimator:
+    """Shooting meteors and slow satellites drifting over the starfield, drawn just above the background
+    (everything else - buttons, the live picture - stays in front of them)."""
+    TICK = 40                                    # ms between frames
+
+    def __init__(self, app):
+        self.app, self.cv = app, app.canvas
+        self.rng = __import__("random").Random()
+        self.meteors, self.sats = [], []
+        now = time.time()
+        self.next_meteor = now + self.rng.uniform(2, 6)
+        self.next_sat = now + self.rng.uniform(3, 10)
+
+    def start(self):
+        self.app.root.after(self.TICK, self._tick)
+
+    def _above_bg(self, item):
+        self.cv.tag_raise(item, self.app.bg_item)
+
+    def _spawn_meteor(self, w, h):
+        x0, y0 = self.rng.uniform(0.05 * w, 0.95 * w), self.rng.uniform(0.02 * h, 0.45 * h)
+        ang = math.radians(self.rng.choice([self.rng.uniform(20, 70), self.rng.uniform(110, 160)]))
+        dist = self.rng.uniform(220, 520)
+        tail = self.rng.uniform(70, 150)
+        # tail drawn as segments that fade from white to the sky colour (Tk has no transparency)
+        cols = ["#ffffff", "#c9d6ff", "#7d8cb8", "#3d4766"]
+        segs = [self.cv.create_line(0, 0, 0, 0, fill=c, width=w_, capstyle="round")
+                for c, w_ in zip(cols, (3, 2, 2, 1))]
+        for it in segs:
+            self._above_bg(it)
+        self.meteors.append({"x": x0, "y": y0, "dx": math.cos(ang), "dy": math.sin(ang), "dist": dist,
+                             "tail": tail, "t0": time.time(), "dur": self.rng.uniform(0.55, 1.0), "segs": segs})
+
+    def _spawn_sat(self, w, h):
+        edge = self.rng.choice(["left", "right"])
+        y0, y1 = self.rng.uniform(0.05, 0.7) * h, self.rng.uniform(0.05, 0.7) * h
+        x0, x1 = (-10, w + 10) if edge == "left" else (w + 10, -10)
+        dot = self.cv.create_oval(0, 0, 0, 0, fill="#e8eeff", outline="")
+        self._above_bg(dot)
+        self.sats.append({"p0": (x0, y0), "p1": (x1, y1), "t0": time.time(),
+                          "dur": self.rng.uniform(60, 110), "dot": dot, "flare": self.rng.random() < 0.3})
+
+    def _tick(self):
+        try:
+            self._step()
+        except Exception:
+            pass                                 # never let decoration break the app
+        self.app.root.after(self.TICK, self._tick)
+
+    def _step(self):
+        w, h = self.app.size()
+        now = time.time()
+        if now >= self.next_meteor:
+            self._spawn_meteor(w, h)
+            self.next_meteor = now + self.rng.uniform(4, 12)
+        if now >= self.next_sat and len(self.sats) < 2:
+            self._spawn_sat(w, h)
+            self.next_sat = now + self.rng.uniform(25, 60)
+        for m in list(self.meteors):
+            f = (now - m["t0"]) / m["dur"]
+            if f >= 1:
+                for it in m["segs"]:
+                    self.cv.delete(it)
+                self.meteors.remove(m)
+                continue
+            head = m["dist"] * f
+            fade = 1 - max(0.0, (f - 0.7) / 0.3)          # shrink at the end, like burning out
+            seg_len = m["tail"] * min(1.0, f * 3) * fade / len(m["segs"])
+            for k, it in enumerate(m["segs"]):
+                a, b = head - k * seg_len, head - (k + 1) * seg_len
+                self.cv.coords(it, m["x"] + m["dx"] * a, m["y"] + m["dy"] * a,
+                               m["x"] + m["dx"] * b, m["y"] + m["dy"] * b)
+        for sat in list(self.sats):
+            f = (now - sat["t0"]) / sat["dur"]
+            if f >= 1:
+                self.cv.delete(sat["dot"])
+                self.sats.remove(sat)
+                continue
+            (x0, y0), (x1, y1) = sat["p0"], sat["p1"]
+            x, y = x0 + (x1 - x0) * f, y0 + (y1 - y0) * f
+            r = 1.3
+            if sat["flare"] and 0.45 < f < 0.52:          # an occasional brief glint
+                r = 1.3 + 2.2 * math.sin((f - 0.45) / 0.07 * math.pi)
+            self.cv.coords(sat["dot"], x - r, y - r, x + r, y + r)
 
 
 # --------------------------------------------------------------------------- the app
@@ -493,6 +625,8 @@ class App(ControlUI):
         self.show_home()
         self.start_scan()
         self._pump()
+        self.sky = SkyAnimator(self)
+        self.sky.start()
         root.after(500, self.maybe_welcome)
         self._pulse()
 
@@ -846,7 +980,6 @@ class App(ControlUI):
 
     def show_viewer(self, ip):
         self.clear_screen()
-        self.set_bg_style("live")
         self.current_ip = ip
         name = self.cameras.get(ip, "DWARF Telescope")
         self.root.title(f"{APP_NAME}  -  {name} ({ip})")
@@ -864,6 +997,10 @@ class App(ControlUI):
         self.items.append(self.video_item)
         frame_box = self.canvas.create_rectangle(0, 0, 0, 0, outline=C_LINE, width=1)
         self.items.append(frame_box)
+        # black "screen" behind the picture: black until the camera sends a picture
+        screen = self.canvas.create_rectangle(0, 0, 0, 0, fill="#000000", outline="")
+        self.items.append(screen)
+        self.canvas.tag_lower(screen, self.video_item)
         message = self.add_text("", 15, C_TEXT, width=640)
         # outline of what the telephoto sees, drawn over the wide-angle picture
         self._tele_box = {
@@ -884,7 +1021,7 @@ class App(ControlUI):
         full_btn.set_active(self.fullscreen)
         self._full_btn = full_btn
         self._lens_buttons = {"tele": tele_btn, "wide": wide_btn}
-        self._viewer = {"live": live, "message": message, "box": frame_box}
+        self._viewer = {"live": live, "message": message, "box": frame_box, "screen": screen}
         self._tick_gen = getattr(self, "_tick_gen", 0) + 1
 
         # --- sensor panel (battery, storage, temperature, capture)
@@ -945,6 +1082,7 @@ class App(ControlUI):
             vx1 = w - 20 - SIDE_W - 16
             self._video_area = (20, top, vx1, bottom)
             self.canvas.coords(frame_box, 20, top, vx1, bottom)
+            self.canvas.coords(screen, 21, top + 1, vx1, bottom)
             self.canvas.coords(self.video_item, (20 + vx1) / 2, (top + bottom) / 2)
             self.canvas.coords(message, (20 + vx1) / 2, (top + bottom) / 2)
             self.canvas.itemconfigure(message, width=max(vx1 - 80, 200))

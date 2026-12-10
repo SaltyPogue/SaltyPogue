@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.16
+DEEP SKY DWARF  2.17
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
