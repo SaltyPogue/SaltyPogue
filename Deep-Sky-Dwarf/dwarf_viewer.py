@@ -552,6 +552,7 @@ class App(ControlUI):
         self.items, self.widgets = [], []
         self.round_buttons = []
         self.layout = lambda: None
+        self._lock = None
         self.on_scan_done = None
         self.on_schedule_done = None
         self._tick_gen = getattr(self, "_tick_gen", 0) + 1
@@ -874,6 +875,9 @@ class App(ControlUI):
         frame_box = self.canvas.create_rectangle(0, 0, 0, 0, outline="#2a3b66", width=1)
         self.items.append(frame_box)
         message = self.add_text("", 15, C_TEXT, width=640)
+        lock_main = self.add_text("", 17, "#ff3b3b", bold=True)
+        lock_sub = self.add_text("", 11, C_TEXT)
+        self._lock = {"main": lock_main, "sub": lock_sub, "shown": None}
 
         tele_btn = RoundButton(self, "Telephoto", lambda: self.switch_lens("tele"))
         wide_btn = RoundButton(self, "Wide Angle", lambda: self.switch_lens("wide"))
@@ -940,13 +944,15 @@ class App(ControlUI):
             self.canvas.coords(live, w - 70, 32)
             self.canvas.coords(sched_item, w - 200, 32)
             self.canvas.coords(gal_item, w - 320, 32)
-            top, bottom = 64, h - 108
+            top, bottom = 64, h - 150
             vx1 = w - 20 - SIDE_W - 16
             self._video_area = (20, top, vx1, bottom)
             self.canvas.coords(frame_box, 20, top, vx1, bottom)
             self.canvas.coords(self.video_item, (20 + vx1) / 2, (top + bottom) / 2)
             self.canvas.coords(message, (20 + vx1) / 2, (top + bottom) / 2)
             self.canvas.itemconfigure(message, width=max(vx1 - 80, 200))
+            self.canvas.coords(lock_main, (20 + vx1) / 2, bottom + 17)
+            self.canvas.coords(lock_sub, (20 + vx1) / 2, bottom + 39)
             layout_sensors(w, h, top, bottom)
             y = h - 62
             gap = max(150, min(210, (w - 160) / 4))
@@ -1250,6 +1256,7 @@ class App(ControlUI):
         v = self._viewer
         lens_name = LENSES[self.lens][0]
         self._render_sensor_age()
+        self._update_lock_status()
 
         if reader.state == "live":
             frame, fid = reader.latest()
@@ -1273,6 +1280,43 @@ class App(ControlUI):
             self.canvas.itemconfigure(v["message"], text=msg)
             self.canvas.itemconfigure(v["live"], text="Waiting...", fill=C_DIM)
         self.root.after(30, self._tick, gen)
+
+    def _telescope_state(self):
+        """Latest known state: live from Full Control, otherwise from the Watch Only status checks."""
+        if self.in_control(self.current_ip):
+            return self.control.state
+        entry = self.sensor_cache.get(self.current_ip) or {}
+        st = dict(entry.get("data") or {})
+        if entry.get("progress"):
+            st["progress"] = entry["progress"]
+        return st
+
+    def _update_lock_status(self):
+        L = getattr(self, "_lock", None)
+        if not L:
+            return
+        st = self._telescope_state()
+        p = st.get("progress")
+        if st.get("capturing"):
+            main = "\u25cf  SHOOTING"
+            if p:
+                target = (p.get("target") or st.get("tracking_target") or st.get("goto_target") or "").strip()
+                count = f"{p['current']} of {p['total']}" if p.get("total") else f"{p['current']} frames"
+                sub = "   \u00b7   ".join(x for x in (target, count, f"{p['stacked']} stacked") if x)
+            else:
+                sub = (st.get("tracking_target") or st.get("goto_target") or "Waiting for the first frame...")
+        elif st.get("tracking"):
+            main = "\u25ce  LOCKED ON"
+            sub = st.get("tracking_target") or st.get("goto_target") or ""
+        else:
+            main = sub = ""
+        if L["shown"] != (main, sub):
+            L["shown"] = (main, sub)
+            self.canvas.itemconfigure(L["main"], text=main)
+            self.canvas.itemconfigure(L["sub"], text=sub)
+        if main:
+            t = (math.sin(self._pulse_phase) + 1) / 2
+            self.canvas.itemconfigure(L["main"], fill=_blend("#6e1016", "#ff3b3b", t))
 
     def _draw_frame(self, frame):
         x0, y0, x1, y1 = self._video_area

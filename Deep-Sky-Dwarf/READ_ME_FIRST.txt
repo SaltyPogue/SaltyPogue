@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.2
+DEEP SKY DWARF  2.3
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -48,6 +48,9 @@ FULL CONTROL
    Auto Focus  - focus on stars automatically (point at a star field)
    Focus - / + - tap for a small step, hold to keep moving
                  (- = nearer, + = farther / infinity)
+  Under the live picture:
+   LOCKED ON (pulsing red) + target name - the telescope is tracking it
+   SHOOTING (pulsing red) + target, frame # of #, # stacked - capturing
   Tabs on the right:
    Status  - battery, storage, temperature, capture progress (live)
    Drive   - virtual D-pad: hold an arrow to move, let go to stop.

@@ -370,7 +370,7 @@ class ControlSession:
                 self.state["goto_target"] = _str(f, 2)
             changed = "goto"
         elif cmd == 15212:
-            self.state["tracking"] = _int(f, 1, bits=32) == 1
+            self.state["tracking"] = _int(f, 1, bits=32) == 1          # OPERATION_STATE_RUNNING
             if _str(f, 2):
                 self.state["tracking_target"] = _str(f, 2)
             changed = "tracking"
@@ -425,15 +425,26 @@ class ControlSession:
     def calibrate(self):
         self.ok("calibrate", timeout=300, what="Calibration")
 
+    def _locked(self, name):
+        # a successful GoTo leaves the telescope tracking the target (it also reports this itself)
+        self.state["tracking"] = True
+        self.state["tracking_target"] = name
+        self.on_event("tracking", dict(self.state))
+
     def goto_dso(self, ra_hours, dec_deg, name):
+        self.state["tracking"] = False
         self.ok("goto_dso", f_double(1, ra_hours) + f_double(2, dec_deg) + f_str(3, name or "Target"),
                 timeout=300, what=f"GoTo {name}")
+        self._locked(name)
 
     def goto_solar(self, index, name, lat, lon):
+        self.state["tracking"] = False
         self.ok("goto_solar", f_int(1, index) + f_double(2, lon) + f_double(3, lat) + f_str(4, name),
                 timeout=300, what=f"GoTo {name}")
+        self._locked(name)
 
     def stop_goto(self):
+        self.state["tracking"] = False
         self.request("stop_goto", timeout=8)
 
     def joystick(self, angle_deg, speed):
@@ -441,6 +452,7 @@ class ControlSession:
         The telescope measures angles from the right, counterclockwise (0 = right, 90 = up), so convert.
         (Field-confirmed on a DWARF 3: sending 0 moved right, 90 moved up.)"""
         device_angle = (90 - angle_deg) % 360
+        self.state["tracking"] = False          # moving by hand ends tracking
         self.send_nowait("joystick", f_double(1, device_angle) + f_double(2, max(0.05, min(1.0, speed))))
 
     def joystick_stop(self):
