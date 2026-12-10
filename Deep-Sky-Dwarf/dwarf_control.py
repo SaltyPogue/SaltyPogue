@@ -144,7 +144,11 @@ def log_path():
 CMD_NAMES = {v[1]: k for k, v in C.items()}
 CMD_NAMES.update({15201: "notify battery", 15202: "notify charging", 15203: "notify storage",
                   15208: "notify capture state", 15209: "notify progress", 15210: "notify calibration",
-                  15211: "notify goto", 15212: "notify tracking", 15243: "notify temperature"})
+                  15211: "notify goto", 15212: "notify tracking", 15243: "notify temperature",
+                  15234: "notify stream type", 15255: "notify exposure countdown",
+                  15261: "notify system task state", 15264: "notify camera setting",
+                  15267: "notify shooting mode", 15288: "notify long-exposure progress",
+                  15292: "notify sensor temperature"})
 
 
 class Log:
@@ -196,6 +200,9 @@ class ControlSession:
         self.state = {}                # live status (same keys as dwarf_status) + goto/calib/capture
         self._threads = []
         self._closed_code = None
+        self._capture_running = False     # from the telescope's capture-state notices (cmd 15208)
+        self._capture_started_at = 0.0
+        self._last_progress_at = 0.0
         self.log = get_log()
         self.log.write(f"Deep Sky Dwarf control log - telescope {ip}")
 
@@ -332,6 +339,10 @@ class ControlSession:
         changed = None
         if cmd == 16405:
             info = dst.decode_state_info(data)
+            # the status reply may not mention live stacking (DWARF mini), so don't let it cancel what the
+            # capture notices say
+            info["capturing"] = bool(info.get("capturing") or self._capture_running or
+                                     time.time() - self._last_progress_at < 90)
             self.state.update({k: v for k, v in info.items() if k != "code"})
             changed = "status"
         elif cmd == 15201:
@@ -354,10 +365,16 @@ class ControlSession:
         elif cmd in dst.PROGRESS_CMDS:
             self.state["progress"] = dst.decode_progress(data, cmd)
             self.state["capturing"] = True
+            self._last_progress_at = time.time()
             changed = "status"
         elif cmd == 15208:
             st = _int(f, 1, bits=32)
-            self.state["capturing"] = st in (1, 2)
+            self._capture_running = st in (1, 2)
+            if self._capture_running:
+                self._capture_started_at = time.time()
+            else:
+                self._last_progress_at = 0.0
+            self.state["capturing"] = self._capture_running
             self.state["capture_state"] = st
             changed = "capture"
         elif cmd == 15210:
@@ -486,10 +503,44 @@ class ControlSession:
         self.ok("set_int_param", f_int(1, P_ASTRO_STACK_COUNT) + f_int(2, int(frames)), what="Setting frame count")
 
     def start_capture(self, filter_index):
-        self.ok("start_capture", f_int(1, int(filter_index)), timeout=20, what="Starting the shoot")
+        """Start live stacking. Done as soon as the telescope replies OR reports that it is shooting:
+        a DWARF mini starts but may never answer this command (field log, Dec 2026)."""
+        self.state.pop("progress", None)
+        module, cmd = C["start_capture"]
+        ev = threading.Event()
+        slot = [ev, None]
+        with self._wlock:
+            self._waiters[cmd] = slot
+        sent_at = time.time()
+        try:
+            self.send_nowait("start_capture", f_int(1, int(filter_index)))
+            deadline = sent_at + 15
+            while time.time() < deadline:
+                if ev.wait(0.25):
+                    break
+                if self._capture_started_at >= sent_at - 1 or self._last_progress_at >= sent_at:
+                    self.log.write("   (telescope reports it is shooting - started)")
+                    return
+            if not self.alive:
+                raise ControlError("Lost the connection to the telescope.")
+            if slot[1] is None:
+                self.log.write("!! no reply to start_capture and no shooting notice after 15 s")
+                raise ControlError("The telescope didn't answer in time (starting the shoot).")
+            code = slot[1][0]
+            if code != 0:
+                raise ControlError(f"Starting the shoot didn't work: {dwarf_errors.describe(code)}.")
+        finally:
+            with self._wlock:
+                if self._waiters.get(cmd) is slot:
+                    del self._waiters[cmd]
 
     def stop_capture(self):
-        self.request("stop_capture", timeout=15)
+        self._capture_running = False
+        self._last_progress_at = 0.0
+        try:
+            self.request("stop_capture", timeout=15)
+        finally:
+            self.state["capturing"] = False
 
     # ---------- schedules
 

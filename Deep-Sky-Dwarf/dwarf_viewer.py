@@ -81,6 +81,7 @@ C_CARD_HOVER = "#23468a"
 C_LIVE = "#ff4d4d"
 C_PANEL = "#0a1224"
 C_GOOD = "#7ddc8a"
+C_WARN_TXT = "#f2c14e"
 
 FONT = "Segoe UI"
 STATUS_INTERVAL = 30        # seconds between short status reads
@@ -208,9 +209,13 @@ class StreamReader(threading.Thread):
         super().__init__(daemon=True)
         _, rtsp_path, http_path = LENSES[lens]
         rtsp = f"rtsp://{ip}:{RTSP_PORT}{rtsp_path}"
-        self.sources = [(rtsp, TRANSPORT_OPTIONS[0], "RTSP/TCP"),
-                        (f"http://{ip}:{MJPEG_PORT}{http_path}", HTTP_OPTIONS, "HTTP JPEG"),
-                        (rtsp, TRANSPORT_OPTIONS[1], "RTSP/UDP")]
+        # (url, decoder options, name, seconds to wait for the next frame before reconnecting)
+        # The HTTP JPEG stream sends a new picture only when the live stack updates while shooting
+        # (seen on a DWARF mini: every 8-15 s, longer with long exposures), so give it plenty of time.
+        self.sources = [(rtsp, TRANSPORT_OPTIONS[0], "RTSP/TCP", 8),
+                        (f"http://{ip}:{MJPEG_PORT}{http_path}", HTTP_OPTIONS, "HTTP JPEG", 200),
+                        (rtsp, TRANSPORT_OPTIONS[1], "RTSP/UDP", 8)]
+        self.last_frame_time = 0.0
         self.lens = lens
         self.url = rtsp
         self.source_name = ""
@@ -232,13 +237,13 @@ class StreamReader(threading.Thread):
         log = dc_log()
         idx = 0
         while not self._halt.is_set():
-            url, opts, name = self.sources[idx % len(self.sources)]
+            url, opts, name, read_wait = self.sources[idx % len(self.sources)]
             os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = opts
             log.write(f"video {self.lens}: trying {name}  {url}")
             try:
                 cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG,
                                        [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000,
-                                        cv2.CAP_PROP_READ_TIMEOUT_MSEC, 6000])
+                                        cv2.CAP_PROP_READ_TIMEOUT_MSEC, read_wait * 1000])
             except Exception:
                 cap = None
             if cap is None or not cap.isOpened():
@@ -246,7 +251,7 @@ class StreamReader(threading.Thread):
                     cap.release()
                 log.write(f"video {self.lens}: {name} gave no picture")
                 self.failures += 1
-                self.state = "waiting"
+                self.state = self._after_loss()
                 idx += 1
                 self._halt.wait(1.0 if idx % len(self.sources) else 2.5)
                 continue
@@ -260,6 +265,7 @@ class StreamReader(threading.Thread):
                     log.write(f"video {self.lens}: LIVE via {name} ({img.shape[1]}x{img.shape[0]})")
                     self.source_name = name
                 got_any = True
+                self.last_frame_time = time.time()
                 with self._lock:
                     self.frame = img
                     self.frame_id += 1
@@ -273,8 +279,14 @@ class StreamReader(threading.Thread):
             else:
                 log.write(f"video {self.lens}: {name} stopped; reconnecting")   # same kind again first
             if not self._halt.is_set():
-                self.state = "waiting"
+                self.state = self._after_loss()
                 self._halt.wait(1.5)
+
+    def _after_loss(self):
+        """Keep showing the last picture for a while during a reconnect, instead of blanking the view."""
+        if self.last_frame_time and time.time() - self.last_frame_time < 45:
+            return "reconnecting"
+        return "waiting"
 
 
 class StatusPoller(threading.Thread):
@@ -1258,14 +1270,17 @@ class App(ControlUI):
         self._render_sensor_age()
         self._update_lock_status()
 
-        if reader.state == "live":
+        if reader.state in ("live", "reconnecting"):
             frame, fid = reader.latest()
             if frame is not None and fid != self.last_frame_id:
                 self._draw_frame(frame)
                 self.last_frame_id = fid
             self.canvas.itemconfigure(self.video_item, state="normal")
             self.canvas.itemconfigure(v["message"], text="")
-            self.canvas.itemconfigure(v["live"], text="● LIVE", fill=C_LIVE)
+            if reader.state == "live":
+                self.canvas.itemconfigure(v["live"], text="● LIVE", fill=C_LIVE)
+            else:
+                self.canvas.itemconfigure(v["live"], text="Reconnecting...", fill=C_WARN_TXT)
         else:
             self.canvas.itemconfigure(self.video_item, state="hidden")
             if reader.state == "connecting":

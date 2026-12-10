@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.3
+DEEP SKY DWARF  2.4
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
