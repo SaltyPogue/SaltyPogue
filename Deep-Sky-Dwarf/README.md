@@ -25,10 +25,7 @@ If Windows says "Windows protected your PC", click More info > Run anyway.
 
 FIRST TIME YOU OPEN IT
 ----------------------
-Every time it starts, a start-up screen counts down 15 seconds so your
-antivirus can finish checking the program, then the main window opens.
-(To change the wait, edit STARTUP_DELAY near the top of dwarf_viewer.py
-and run BUILD_APP.bat again.)
+A short splash screen shows for 3 seconds, then the main window opens.
 
 A welcome guide walks you through it:
 1. Turn on the DWARF (level, clear view of the sky).

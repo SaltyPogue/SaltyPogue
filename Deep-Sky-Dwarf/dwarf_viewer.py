@@ -52,7 +52,7 @@ from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.0"
+APP_VERSION = "2.10"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -84,7 +84,7 @@ C_GOOD = "#7ddc8a"
 C_WARN_TXT = "#f2c14e"
 
 FONT = "Segoe UI"
-STARTUP_DELAY = 15         # seconds the start-up screen waits (lets antivirus finish its check)
+SPLASH_SECONDS = 3         # how long the splash screen shows at start-up
 STATUS_INTERVAL = 30        # seconds between short status reads
 SIDE_W = 330                # width of the control panel
 
@@ -1398,14 +1398,13 @@ def main():
             pass
     root = tk.Tk()
     root.withdraw()                     # main window stays hidden during the start-up pause
-    show_startup_screen(root, STARTUP_DELAY, lambda: (root.deiconify(), App(root)))
+    show_startup_screen(root, SPLASH_SECONDS, lambda: (root.deiconify(), App(root)))
     root.mainloop()
 
 
 def show_startup_screen(root, seconds, then):
-    """Small space-themed start-up window with a countdown. Gives antivirus software time to finish
-    checking the program before it starts using the network."""
-    w, h = 520, 330
+    """Brief space-themed splash screen: logo, name and version, then the main window opens."""
+    w, h = 520, 300
     sp = tk.Toplevel(root)
     sp.overrideredirect(True)           # no title bar: a splash screen
     sp.configure(bg="black")
@@ -1434,12 +1433,10 @@ def show_startup_screen(root, seconds, then):
     except Exception:
         pass
     cv.create_text(w / 2, 168, text=APP_NAME, fill=C_TEXT, font=(FONT, 22, "bold"))
-    cv.create_text(w / 2, 202, text="Getting ready... giving your antivirus a moment to check the program.",
-                   fill=C_DIM, font=(FONT, 10))
-    count = cv.create_text(w / 2, 238, text="", fill=C_ACCENT_HOVER, font=(FONT, 16, "bold"))
-    x0, x1, yb = 60, w - 60, 272
-    cv.create_rectangle(x0, yb, x1, yb + 10, fill="#1a2747", outline="")
-    bar = cv.create_rectangle(x0, yb, x0, yb + 10, fill=C_ACCENT, outline="")
+    cv.create_text(w / 2, 200, text=f"Version {APP_VERSION}", fill=C_DIM, font=(FONT, 10))
+    x0, x1, yb = 120, w - 120, 236
+    cv.create_rectangle(x0, yb, x1, yb + 4, fill="#1a2747", outline="")
+    bar = cv.create_rectangle(x0, yb, x0, yb + 4, fill=C_ACCENT, outline="")
     cv.create_text(w / 2, h - 18, text=COPYRIGHT, fill=C_DIM, font=(FONT, 8))
     sp._keep = keep
     start = time.time()
@@ -1447,13 +1444,12 @@ def show_startup_screen(root, seconds, then):
     def tick():
         elapsed = time.time() - start
         left = max(0.0, seconds - elapsed)
-        cv.itemconfigure(count, text=f"Opening in {int(left + 0.999)} s")
-        cv.coords(bar, x0, yb, x0 + (x1 - x0) * min(1.0, elapsed / max(seconds, 0.1)), yb + 10)
+        cv.coords(bar, x0, yb, x0 + (x1 - x0) * min(1.0, elapsed / max(seconds, 0.1)), yb + 4)
         if left <= 0:
             sp.destroy()
             then()
         else:
-            root.after(100, tick)
+            root.after(40, tick)
     tick()
 
 
