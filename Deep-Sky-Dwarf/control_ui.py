@@ -23,7 +23,7 @@ import dwarf_errors
 import dwarf_plans as dp
 import dwarf_schedule as ds
 from theme import (FONT, C_TEXT, C_DIM, C_BTN, C_BTN_HOVER, C_ACCENT, C_ACCENT_HOVER, C_PANEL, C_FIELD,
-                   C_LINE, C_GOOD, C_WARN, C_BAD)
+                   C_LINE, C_GOOD, C_WARN, C_BAD, C_ON_ACCENT)
 
 
 def _blend(c1, c2, t):
@@ -130,10 +130,10 @@ class ControlUI:
 
     def btn(self, parent, text, cmd, kind="normal", size=11, **kw):
         bg, hover = (C_ACCENT, C_ACCENT_HOVER) if kind == "accent" else (C_BTN, C_BTN_HOVER)
-        fg = "#1a1205" if kind == "accent" else C_TEXT
+        fg = C_ON_ACCENT if kind == "accent" else C_TEXT
         b = tk.Button(parent, text=text, command=cmd, font=(FONT, size, "bold"), bg=bg, fg=fg, relief="flat", bd=0,
                       activebackground=hover, activeforeground=fg, cursor="hand2", padx=12, pady=5,
-                      highlightthickness=0, disabledforeground="#6d7a96", **kw)
+                      highlightthickness=0, disabledforeground="#6a6a72", **kw)
         b._c = (bg, hover)
         b.bind("<Enter>", lambda e: b.configure(bg=b._c[1]) if str(b["state"]) != "disabled" else None)
         b.bind("<Leave>", lambda e: b.configure(bg=b._c[0]))
@@ -259,7 +259,7 @@ class ControlUI:
         ), 1):
             row = tk.Frame(steps, bg=C_PANEL)
             row.pack(fill="x", pady=7)
-            tk.Label(row, text=str(n), font=(FONT, 16, "bold"), bg=C_ACCENT, fg="#1a1205", width=2).pack(side="left", anchor="n")
+            tk.Label(row, text=str(n), font=(FONT, 16, "bold"), bg=C_ACCENT, fg=C_ON_ACCENT, width=2).pack(side="left", anchor="n")
             col = tk.Frame(row, bg=C_PANEL)
             col.pack(side="left", padx=12, fill="x")
             self.lbl(col, head, 12, C_TEXT, True).pack(anchor="w")
@@ -560,7 +560,8 @@ class ControlUI:
         P["note"] = self.add_text("", 10, C_WARN, anchor="w")
         tools = tk.Frame(cv, bg=C_PANEL)
         self.btn(tools, "Calibrate", self.do_calibrate, size=9).pack(side="left")
-        self.btn(tools, "Auto Focus", self.do_autofocus, size=9).pack(side="left", padx=(5, 8))
+        self.btn(tools, "Auto Focus", self.do_autofocus, size=9).pack(side="left", padx=(5, 0))
+        self.btn(tools, "EQ Mode", self.open_eq_wizard, size=9).pack(side="left", padx=(5, 8))
         self.lbl(tools, "Focus", 9, C_DIM, True).pack(side="left")
         for sym, direction, tip in (("\u2212", 1, "near"), ("+", 0, "far")):
             b = tk.Button(tools, text=sym, font=(FONT, 11, "bold"), bg=C_BTN, fg=C_TEXT, relief="flat", width=2,
@@ -692,7 +693,7 @@ class ControlUI:
         for n, b in P["speed_btns"].items():
             bg = C_ACCENT if n == name else C_BTN
             b._c = (bg, C_ACCENT_HOVER if n == name else C_BTN_HOVER)
-            b.configure(bg=bg, fg="#1a1205" if n == name else C_TEXT)
+            b.configure(bg=bg, fg=C_ON_ACCENT if n == name else C_TEXT)
 
     def drive_start(self, angle):
         if not self.control:
@@ -820,6 +821,91 @@ class ControlUI:
                 P["target_vis"].configure(text=f"Read from Stellarium at {datetime.now():%H:%M:%S}.   "
                                           + P["target_vis"].cget("text"))
         self.run_bg(da.stellarium_selection, got)
+
+    # ----- EQ mode (polar alignment), opened from the tools row after focusing
+
+    def open_eq_wizard(self):
+        ip = self._panel["ip"] if getattr(self, "_panel", None) else self.current_ip
+        if not self.in_control(ip):
+            self.info("Full Control needed", "Turn on Full Control to set up EQ mode.", kind="warn")
+            return
+        lat, lon, place, tz = self.location()
+        d = self.dialog("EQ mode setup", 700, 640)
+        self.lbl(d, "EQ mode setup (polar alignment)", 16, C_TEXT, True).pack(pady=(18, 4))
+        north = lat is None or lat >= 0
+        lat_txt = f"{abs(lat):.1f}\u00b0" if lat is not None else "your latitude (set your location first)"
+        steps = [
+            "Focus first: point at a star field and use Auto Focus.",
+            f"Mount the DWARF on a tripod head or wedge and tilt it to your latitude: {lat_txt}.",
+            f"Turn it to face true {'north (toward Polaris)' if north else 'south (toward the south celestial pole)'}"
+            " - a compass or an app like PS Align Pro helps.",
+            "Click Measure Alignment. The telescope turns and recognises stars (a minute or two).",
+            "Adjust the tripod head a little, then Measure again. Aim for both numbers under 1\u00b0. "
+            "+/- shows which way it's off; if a number gets bigger after you adjust, go the other way.",
+        ]
+        box = tk.Frame(d, bg=C_PANEL)
+        box.pack(fill="x", padx=24, pady=6)
+        for n, text in enumerate(steps, 1):
+            row = tk.Frame(box, bg=C_PANEL)
+            row.pack(fill="x", pady=3)
+            tk.Label(row, text=str(n), font=(FONT, 11, "bold"), bg=C_ACCENT, fg=C_ON_ACCENT, width=2) \
+                .pack(side="left", anchor="n")
+            self.lbl(row, text, 10, C_TEXT, wraplength=600, justify="left").pack(side="left", padx=10)
+        read = tk.Frame(d, bg=C_FIELD)
+        read.pack(fill="x", padx=24, pady=(10, 4))
+        vals = {}
+        for key, title in (("azi", "Left / right (azimuth)"), ("alt", "Up / down (altitude)")):
+            cell = tk.Frame(read, bg=C_FIELD)
+            cell.pack(side="left", expand=True, fill="x", pady=10)
+            self.lbl(cell, title, 10, C_DIM).pack()
+            vals[key] = tk.Label(cell, text="--", font=(FONT, 28, "bold"), bg=C_FIELD, fg=C_DIM)
+            vals[key].pack()
+        verdict = self.lbl(d, "Not measured yet.", 11, C_DIM, True, wraplength=640)
+        verdict.pack(pady=6)
+        row = tk.Frame(d, bg=C_PANEL)
+        row.pack(pady=8)
+        measure_b = self.btn(row, "Measure Alignment", lambda: measure(), "accent", 12)
+        measure_b.pack(side="left")
+        self.btn(row, "Stop", lambda: stop(), size=11).pack(side="left", padx=8)
+        self.btn(row, "Done", d.destroy, size=11).pack(side="left")
+        self.lbl(d, "When you're done, don't move the tripod - that would undo the alignment.", 9, C_DIM).pack()
+
+        def color(v):
+            a = abs(v)
+            return C_GOOD if a <= 1 else C_WARN if a <= 3 else C_BAD
+
+        def show(azi, alt):
+            for key, v in (("azi", azi), ("alt", alt)):
+                vals[key].configure(text=f"{v:+.2f}\u00b0", fg=color(v))
+            worst = max(abs(azi), abs(alt))
+            verdict.configure(text=("Aligned. EQ mode is ready - you can GoTo and shoot." if worst <= 1 else
+                                    "Close. Make a small adjustment and measure again." if worst <= 3 else
+                                    "Still off. Adjust the tripod head and measure again."),
+                              fg=color(worst))
+
+        def measure():
+            measure_b.configure(state="disabled")
+            verdict.configure(text="Measuring... the telescope is turning and recognising stars.", fg=C_TEXT)
+
+            def done(r):
+                if not d.winfo_exists():
+                    return
+                measure_b.configure(state="normal", text="Measure Again")
+                if isinstance(r, Exception):
+                    verdict.configure(text=self.err_text(r), fg=C_BAD)
+                else:
+                    show(*r)
+            self.run_bg(lambda: self.control.eq_solve(lat, lon), done)
+
+        def stop():
+            verdict.configure(text="Stopping...", fg=C_TEXT)
+            self.run_bg(self.control.eq_stop, lambda r: d.winfo_exists() and verdict.configure(
+                text="Stopped." if not isinstance(r, Exception) else self.err_text(r),
+                fg=C_DIM if not isinstance(r, Exception) else C_BAD))
+
+        last = self.control.state.get("eq")
+        if last:
+            show(last["azi"], last["alt"])
 
     def do_calibrate(self):
         P = self._panel
@@ -1024,10 +1110,10 @@ class ControlUI:
         trow = tk.Frame(f, bg=C_PANEL)
         trow.pack(pady=6, fill="x", padx=14)
         big = dict(font=(FONT, 11, "bold"), relief="flat", cursor="hand2", pady=6, fg="#ffffff",
-                   disabledforeground="#6f7a96")
-        P["tl_start"] = tk.Button(trow, text="\u25b6  Start Timelapse", bg="#2f7d4a", activebackground="#3b9a5c",
+                   disabledforeground="#6a6a72")
+        P["tl_start"] = tk.Button(trow, text="\u25b6  Start Timelapse", bg=C_ACCENT, activebackground=C_ACCENT_HOVER,
                                   activeforeground="#ffffff", command=self.do_start_timelapse, **big)
-        P["tl_stop"] = tk.Button(trow, text="\u25a0  Stop Timelapse", bg="#9c2b2b", activebackground="#c23a3a",
+        P["tl_stop"] = tk.Button(trow, text="\u25a0  Stop Timelapse", bg="#c0392b", activebackground="#e04a3a",
                                  activeforeground="#ffffff", command=self.do_stop_timelapse, **big)
         P["tl_start"].pack(side="left", expand=True, fill="x")
         P["tl_stop"].pack(side="left", expand=True, fill="x", padx=(6, 0))
@@ -1086,8 +1172,8 @@ class ControlUI:
             return
         P["tl_buttons"] = want
         P["tl_start"].configure(state="disabled" if running or busy else "normal",
-                                bg="#26354f" if running or busy else "#2f7d4a")
-        P["tl_stop"].configure(state="normal" if running else "disabled", bg="#9c2b2b" if running else "#26354f")
+                                bg="#3a3a40" if running or busy else C_ACCENT)
+        P["tl_stop"].configure(state="normal" if running else "disabled", bg="#c0392b" if running else "#3a3a40")
         P["ph_take"].configure(state="disabled" if running or busy else "normal")
 
     def _photo_args(self):
@@ -1502,7 +1588,7 @@ class ControlUI:
         tname_e = self.entry(g, 22)
         frames_sb = tk.Spinbox(g, from_=1, to=9999, textvariable=frames_v, width=8, font=(FONT, 11),
                                bg=C_FIELD, fg=C_TEXT, buttonbackground=C_BTN, relief="flat",
-                               disabledbackground="#1a2440", disabledforeground=C_DIM)
+                               disabledbackground="#202024", disabledforeground=C_DIM)
         rows = (("Name", tname_e),
                 ("Night", self.option(g, day_v, nights, 14)),
                 ("Start", start_e), ("End", end_e),
@@ -1876,8 +1962,8 @@ class ControlUI:
                 card.grid(row=r, column=c, padx=10, pady=10, sticky="n")
 
         def card(s):
-            f = tk.Frame(grid, bg="#101b35", highlightthickness=1, highlightbackground=C_LINE)
-            pic = tk.Label(f, text="Loading...", bg="#050914", fg=C_DIM, width=28, height=9, font=(FONT, 9))
+            f = tk.Frame(grid, bg="#202024", highlightthickness=1, highlightbackground=C_LINE)
+            pic = tk.Label(f, text="Loading...", bg="#121214", fg=C_DIM, width=28, height=9, font=(FONT, 9))
             pic.pack(padx=6, pady=6)
             self.lbl(f, s["target"], 12, C_TEXT, True, wraplength=220).pack(anchor="w", padx=8)
             when = datetime.fromtimestamp(s["time"]).strftime("%b %d, %Y  %I:%M %p") if s["time"] else ""
@@ -1890,7 +1976,7 @@ class ControlUI:
                 bits.append(str(s["filter"]))
             self.lbl(f, when, 9, C_DIM).pack(anchor="w", padx=8)
             self.lbl(f, "  ·  ".join(bits), 9, C_DIM, wraplength=220, justify="left").pack(anchor="w", padx=8)
-            row = tk.Frame(f, bg="#101b35")
+            row = tk.Frame(f, bg="#202024")
             row.pack(anchor="w", padx=6, pady=8)
             self.btn(row, "View", lambda: self.view_image(ip, s, thumbs.get(s["thumb"])), size=9).pack(side="left", padx=2)
             self.btn(row, "Save to PC", lambda: save(s), size=9).pack(side="left", padx=2)

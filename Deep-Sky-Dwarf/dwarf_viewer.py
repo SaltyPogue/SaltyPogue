@@ -53,7 +53,7 @@ from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.15"
+APP_VERSION = "2.16"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -81,23 +81,26 @@ MJPEG_PORT = 8092      # the telescope's HTTP JPEG stream (used when a lens isn'
 HTTP_OPTIONS = "fflags;nobuffer|flags;low_delay"
 
 # Colours
-C_TEXT = "#e8eefc"
-C_DIM = "#a9b8d8"
-C_BTN = "#1c2f57"
-C_BTN_HOVER = "#2c4f8f"
-C_ACCENT = "#d99a2b"
-C_ACCENT_HOVER = "#f0b548"
-C_CARD = "#13254a"
-C_CARD_HOVER = "#23468a"
+C_TEXT = "#ffffff"
+C_DIM = "#9a9aa2"
+C_BTN = "#2a2a2e"
+C_BTN_HOVER = "#3a3a40"
+C_ACCENT = "#07a57b"
+C_ACCENT_HOVER = "#2cc795"
+C_ON_ACCENT = "#ffffff"
+C_CARD = "#1e1e21"
+C_CARD_HOVER = "#2c2c31"
 C_LIVE = "#ff4d4d"
-C_PANEL = "#0a1224"
-C_GOOD = "#7ddc8a"
+C_PANEL = "#1a1a1d"
+C_LINE = "#2e2e33"
+C_GOOD = "#2fd08a"
 C_WARN_TXT = "#f2c14e"
+C_LIVE_BG = ("#2a1530", "#3a1d42")    # purple of the live screen, top -> bottom
 
 FONT = "Segoe UI"
 SPLASH_SECONDS = 3         # how long the splash screen shows at start-up
 STATUS_INTERVAL = 30        # seconds between short status reads
-SIDE_W = 330                # width of the control panel
+SIDE_W = 360                # width of the control panel
 
 
 # --------------------------------------------------------------------------- helpers
@@ -377,17 +380,17 @@ class RoundButton:
 
     def set_enabled(self, on):
         self.enabled = bool(on)
-        self.cv.itemconfigure(self.label, fill=C_TEXT if on else "#6d7a96")
+        self.cv.itemconfigure(self.label, fill=C_TEXT if on else "#6a6a72")
 
     def redraw(self, phase):
         if self.active:
             t = (math.sin(phase) + 1) / 2                  # 0..1, about one beat per 1.6 s
             self.cv.itemconfigure(self.shape, fill=_blend(C_ACCENT, C_ACCENT_HOVER, t))
-            self.cv.itemconfigure(self.glow, outline=_blend("#3a2a10", C_ACCENT_HOVER, t))
-            self.cv.itemconfigure(self.label, fill="#1a1205")
+            self.cv.itemconfigure(self.glow, outline=_blend("#0b3d2e", C_ACCENT_HOVER, t))
+            self.cv.itemconfigure(self.label, fill=C_ON_ACCENT)
         else:
             self.cv.itemconfigure(self.shape, fill=C_BTN_HOVER if self.hover else C_BTN)
-            self.cv.itemconfigure(self.label, fill=C_TEXT if self.enabled else "#6d7a96")
+            self.cv.itemconfigure(self.label, fill=C_TEXT if self.enabled else "#6a6a72")
 
 
 _rb_ids = __import__("itertools").count(1)
@@ -395,63 +398,16 @@ _rb_ids = __import__("itertools").count(1)
 
 # --------------------------------------------------------------------------- space background
 
-def make_space_background(w, h):
-    """Procedural starfield with soft nebula clouds. Looks the same at any window size."""
+def make_space_background(w, h, style="home"):
+    """Flat backgrounds in the style of the DWARFLAB app: near-black for most screens, a soft purple
+    gradient for the live screen. (Name kept from the earlier starfield version.)"""
     w, h = max(int(w), 2), max(int(h), 2)
-    rng = np.random.default_rng(20261208)
-
-    ny = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
-    nx = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
-    img = np.zeros((h, w, 3), np.float32)
-    img[..., 0] = 3 + 5 * ny
-    img[..., 1] = 4 + 7 * ny
-    img[..., 2] = 12 + 20 * ny
-
-    def noise(gh, gw, seed):
-        small = np.random.default_rng(seed).random((gh, gw)).astype(np.float32)
-        return cv2.resize(small, (w, h), interpolation=cv2.INTER_CUBIC)
-
-    texture = np.clip(0.55 * noise(9, 16, 1) + 0.45 * noise(24, 42, 2), 0, 1)
-    aspect = w / h
-    nebulae = [
-        (0.15, 0.28, 0.24, (110, 35, 140)),   # violet
-        (0.85, 0.72, 0.28, (25, 80, 150)),    # blue
-        (0.62, 0.12, 0.17, (150, 45, 60)),    # hydrogen red
-        (0.32, 0.88, 0.20, (25, 105, 115)),   # teal
-    ]
-    for cx, cy, r, col in nebulae:
-        d2 = ((nx - cx) * aspect) ** 2 + (ny - cy) ** 2
-        cloud = np.exp(-d2 / (2 * r * r)) * (0.25 + 0.75 * texture)
-        for c in range(3):
-            img[..., c] += cloud * col[c] * 0.5
-
-    # faint stars
-    n = 2600
-    sx = (rng.random(n) * w).astype(int)
-    sy = (rng.random(n) * h).astype(int)
-    bright = (rng.random(n) ** 3) * 190 + 35
-    tint = rng.random(n)
-    colors = np.stack([
-        np.where(tint < 0.2, 0.80, 1.0),
-        np.where(tint < 0.2, 0.88, np.where(tint > 0.85, 0.92, 1.0)),
-        np.where(tint > 0.85, 0.75, 1.0),
-    ], axis=1)
-    np.add.at(img, (sy, sx), bright[:, None] * colors)
-
-    # brighter stars with a soft glow
-    glow = np.zeros_like(img)
-    m = 45
-    bx = (rng.random(m) * w).astype(int)
-    by = (rng.random(m) * h).astype(int)
-    for x, y in zip(bx, by):
-        rad = int(rng.integers(2, 5))
-        col = (210, 220, 255) if rng.random() > 0.3 else (255, 230, 190)
-        cv2.circle(glow, (int(x), int(y)), rad, col, -1)
-    glow = cv2.GaussianBlur(glow, (0, 0), 3.0)
-    img += glow * 0.8
-    for x, y in zip(bx, by):
-        cv2.circle(img, (int(x), int(y)), 1, (255, 255, 255), -1)
-
+    ny = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None, None]
+    if style == "live":
+        top, bottom = (np.array([int(c[i:i + 2], 16) for i in (1, 3, 5)], np.float32) for c in C_LIVE_BG)
+    else:
+        top, bottom = np.array([20, 20, 22], np.float32), np.array([14, 14, 16], np.float32)
+    img = np.broadcast_to(top + (bottom - top) * ny, (h, w, 3))
     return Image.fromarray(np.clip(img, 0, 255).astype(np.uint8))
 
 
@@ -469,7 +425,7 @@ class App(ControlUI):
         except Exception:
             pass
 
-        self.canvas = tk.Canvas(root, highlightthickness=0, bd=0, bg="#03040a")
+        self.canvas = tk.Canvas(root, highlightthickness=0, bd=0, bg="#121214")
         self.canvas.pack(fill="both", expand=True)
         self.bg_item = self.canvas.create_image(0, 0, anchor="nw")
         self.bg_photo = None
@@ -561,7 +517,13 @@ class App(ControlUI):
     def size(self):
         return max(self.canvas.winfo_width(), 2), max(self.canvas.winfo_height(), 2)
 
+    def set_bg_style(self, style):
+        if getattr(self, "_bg_style", "home") != style:
+            self._bg_style = style
+            self._redraw_background()
+
     def clear_screen(self):
+        self.set_bg_style("home")
         self.stop_stream()
         if self.poller:
             self.poller.stop()
@@ -594,7 +556,7 @@ class App(ControlUI):
             "accent": (C_ACCENT, C_ACCENT_HOVER),
             "card": (C_CARD, C_CARD_HOVER),
         }[kind]
-        fg = "#1a1205" if kind == "accent" else C_TEXT
+        fg = C_ON_ACCENT if kind == "accent" else C_TEXT
         b = tk.Button(self.canvas, text=text, command=command, font=(FONT, size, "bold"),
                       bg=bg, fg=fg, activebackground=hover, activeforeground=fg,
                       relief="flat", bd=0, padx=padx, pady=pady, cursor="hand2",
@@ -611,7 +573,7 @@ class App(ControlUI):
 
     def set_button_kind(self, button, kind):
         bg, hover = {"normal": (C_BTN, C_BTN_HOVER), "accent": (C_ACCENT, C_ACCENT_HOVER)}[kind]
-        fg = "#1a1205" if kind == "accent" else C_TEXT
+        fg = C_ON_ACCENT if kind == "accent" else C_TEXT
         button._colors = (bg, hover)
         button.configure(bg=bg, fg=fg, activebackground=hover, activeforeground=fg)
 
@@ -648,10 +610,11 @@ class App(ControlUI):
     def _redraw_background(self):
         self._bg_job = None
         w, h = self.size()
-        if (w, h) == self._bg_size:
+        style = getattr(self, "_bg_style", "home")
+        if (w, h, style) == self._bg_size:
             return
-        self._bg_size = (w, h)
-        self.bg_photo = ImageTk.PhotoImage(make_space_background(w, h))
+        self._bg_size = (w, h, style)
+        self.bg_photo = ImageTk.PhotoImage(make_space_background(w, h, style))
         self.canvas.itemconfigure(self.bg_item, image=self.bg_photo)
         self.canvas.tag_lower(self.bg_item)
 
@@ -815,7 +778,7 @@ class App(ControlUI):
         tk.Label(d, text="Find it in the DWARFLAB app under Settings > STA mode / IP address.\n"
                          "It looks like 192.168.1.42",
                  font=(FONT, 11), bg=C_PANEL, fg=C_DIM).pack()
-        entry = tk.Entry(d, font=(FONT, 18), justify="center", width=18, bg="#16213d", fg=C_TEXT,
+        entry = tk.Entry(d, font=(FONT, 18), justify="center", width=18, bg=C_BTN, fg=C_TEXT,
                          insertbackground=C_TEXT, relief="flat")
         entry.pack(pady=14, ipady=6)
         entry.focus_set()
@@ -838,7 +801,7 @@ class App(ControlUI):
         row.pack(pady=10)
         for text, cmd, bg in (("Connect", go, C_ACCENT), ("Cancel", d.destroy, C_BTN)):
             tk.Button(row, text=text, command=cmd, font=(FONT, 13, "bold"), bg=bg,
-                      fg="#1a1205" if bg == C_ACCENT else C_TEXT, relief="flat", bd=0,
+                      fg=C_ON_ACCENT if bg == C_ACCENT else C_TEXT, relief="flat", bd=0,
                       padx=24, pady=8, cursor="hand2").pack(side="left", padx=8)
         entry.bind("<Return>", go)
 
@@ -876,13 +839,14 @@ class App(ControlUI):
             "Unofficial tool, not made by or affiliated with DWARFLAB."
         )
         tk.Label(d, text=text, font=(FONT, 11), bg=C_PANEL, fg=C_TEXT, justify="left").pack(padx=26, pady=(20, 10))
-        tk.Button(d, text="Close", command=d.destroy, font=(FONT, 13, "bold"), bg=C_ACCENT, fg="#1a1205",
+        tk.Button(d, text="Close", command=d.destroy, font=(FONT, 13, "bold"), bg=C_ACCENT, fg=C_ON_ACCENT,
                   relief="flat", bd=0, padx=26, pady=8, cursor="hand2").pack(pady=6)
 
     # ----- viewer screen
 
     def show_viewer(self, ip):
         self.clear_screen()
+        self.set_bg_style("live")
         self.current_ip = ip
         name = self.cameras.get(ip, "DWARF Telescope")
         self.root.title(f"{APP_NAME}  -  {name} ({ip})")
@@ -898,13 +862,13 @@ class App(ControlUI):
 
         self.video_item = self.canvas.create_image(0, 0, anchor="center")
         self.items.append(self.video_item)
-        frame_box = self.canvas.create_rectangle(0, 0, 0, 0, outline="#2a3b66", width=1)
+        frame_box = self.canvas.create_rectangle(0, 0, 0, 0, outline=C_LINE, width=1)
         self.items.append(frame_box)
         message = self.add_text("", 15, C_TEXT, width=640)
         # outline of what the telephoto sees, drawn over the wide-angle picture
         self._tele_box = {
-            "rect": self.canvas.create_rectangle(0, 0, 0, 0, outline="#f2c14e", width=2, state="hidden"),
-            "label": self.canvas.create_text(0, 0, text="Telephoto view", fill="#f2c14e", font=(FONT, 9, "bold"),
+            "rect": self.canvas.create_rectangle(0, 0, 0, 0, outline="#ffffff", width=2, state="hidden"),
+            "label": self.canvas.create_text(0, 0, text="Telephoto view", fill=C_ACCENT_HOVER, font=(FONT, 9, "bold"),
                                              anchor="s", state="hidden"),
         }
         self.items += list(self._tele_box.values())
@@ -925,15 +889,15 @@ class App(ControlUI):
 
         # --- sensor panel (battery, storage, temperature, capture)
         sn = {"ip": ip, "last_age_draw": 0}
-        sn["panel"] = self.canvas.create_rectangle(0, 0, 0, 0, fill=C_PANEL, outline="#2a3b66")
+        sn["panel"] = self.canvas.create_rectangle(0, 0, 0, 0, fill=C_PANEL, outline=C_LINE)
         self.items.append(sn["panel"])
         for key, label in (("battery", "Battery"), ("storage", "Storage"),
                            ("temp", "Temperature"), ("capture", "Capture")):
             sn[key] = {
                 "label": self.add_text(label, 11, C_DIM, bold=True, anchor="w"),
                 "value": self.add_text("--", 15, C_TEXT, bold=True, anchor="e"),
-                "track": self.canvas.create_rectangle(0, 0, 0, 0, fill="#1a2747", outline=""),
-                "fill": self.canvas.create_rectangle(0, 0, 0, 0, fill="#5aa9ff", outline=""),
+                "track": self.canvas.create_rectangle(0, 0, 0, 0, fill="#2a2a2e", outline=""),
+                "fill": self.canvas.create_rectangle(0, 0, 0, 0, fill=C_ACCENT, outline=""),
                 "sub": self.add_text("Waiting for the first reading...", 10, C_DIM, anchor="w"),
                 "frac": 0.0, "base": label,
             }
@@ -1051,7 +1015,7 @@ class App(ControlUI):
         if not entry:
             return
         d = entry["data"] or {}
-        green, yellow, red, blue, grey = "#5cd67a", "#f2c14e", "#ff5c5c", "#5aa9ff", "#56607a"
+        green, yellow, red, blue, grey = "#2fd08a", "#f2c14e", "#ff5c5c", C_ACCENT, "#55555c"
 
         # battery
         b = d.get("battery")
@@ -1098,9 +1062,9 @@ class App(ControlUI):
                                  frac, yellow, label)
             else:
                 self._set_sensor("capture", f"{p['current']} frames", f"{p['stacked']} stacked{ago}",
-                                 1.0, "#3a4a6e", label)
+                                 1.0, "#3a3a40", label)
         elif d.get("capturing"):
-            self._set_sensor("capture", "Capturing", "Frame count appears after the next frame", 1.0, "#3a4a6e")
+            self._set_sensor("capture", "Capturing", "Frame count appears after the next frame", 1.0, "#3a3a40")
         elif entry["time"]:
             self._set_sensor("capture", "Idle", "Not capturing right now", 0, grey)
         self._render_sensor_age(force=True)
@@ -1158,7 +1122,7 @@ class App(ControlUI):
             else:
                 self.take_control(ip, then=lambda: self.show_schedule(ip))
 
-        panel = tk.Frame(self.canvas, bg=C_PANEL, highlightthickness=1, highlightbackground="#2a3b66")
+        panel = tk.Frame(self.canvas, bg=C_PANEL, highlightthickness=1, highlightbackground=C_LINE)
         text = tk.Text(panel, bg=C_PANEL, fg=C_TEXT, relief="flat", bd=0, wrap="word", padx=24, pady=18,
                        font=(FONT, 12), cursor="arrow", highlightthickness=0, spacing1=2, spacing3=2)
         bar = tk.Scrollbar(panel, command=text.yview)
@@ -1175,8 +1139,8 @@ class App(ControlUI):
                            spacing1=8)
         text.tag_configure("detail", font=(FONT, 11), foreground=C_DIM, lmargin1=48, lmargin2=48)
         text.tag_configure("big", font=(FONT, 15), foreground=C_TEXT, justify="center", spacing1=40)
-        text.tag_configure("rule", font=(FONT, 4), foreground="#2a3b66")
-        for kind, color in (("planned", "#8fb8ff"), ("active", "#ffd166"), ("done", "#7ddc8a"),
+        text.tag_configure("rule", font=(FONT, 4), foreground=C_LINE)
+        for kind, color in (("planned", "#8fb8ff"), ("active", "#ffd166"), ("done", "#2fd08a"),
                             ("expired", "#8a93a8"), ("failed", "#ff7070")):
             text.tag_configure(kind, font=(FONT, 12, "bold"), foreground=color)
 
@@ -1415,7 +1379,7 @@ class App(ControlUI):
             self.canvas.itemconfigure(box, outline="#ffffff", width=6)
             self.canvas.tag_raise(box)
             self.root.after(180, lambda: self.canvas.itemconfigure(box, outline="#c9d6ff", width=4))
-            self.root.after(380, lambda: self.canvas.itemconfigure(box, outline="#2a3b66", width=1))
+            self.root.after(380, lambda: self.canvas.itemconfigure(box, outline=C_LINE, width=1))
         self._update_lock_status()
 
     def _draw_frame(self, frame):
@@ -1516,7 +1480,7 @@ def main():
 
 
 def show_startup_screen(root, seconds, then):
-    """Brief space-themed splash screen: logo, name and version, then the main window opens."""
+    """Brief splash screen: logo, name and version, then the main window opens."""
     w, h = 520, 300
     sp = tk.Toplevel(root)
     sp.overrideredirect(True)           # no title bar: a splash screen
@@ -1528,7 +1492,7 @@ def show_startup_screen(root, seconds, then):
         sp.iconbitmap(resource_path("app_icon.ico"))
     except Exception:
         pass
-    cv = tk.Canvas(sp, width=w, height=h, highlightthickness=1, highlightbackground="#2a3b66", bd=0, bg="#03040a")
+    cv = tk.Canvas(sp, width=w, height=h, highlightthickness=1, highlightbackground=C_LINE, bd=0, bg="#121214")
     cv.pack(fill="both", expand=True)
     keep = []
     try:
@@ -1548,7 +1512,7 @@ def show_startup_screen(root, seconds, then):
     cv.create_text(w / 2, 168, text=APP_NAME, fill=C_TEXT, font=(FONT, 22, "bold"))
     cv.create_text(w / 2, 200, text=f"Version {APP_VERSION}", fill=C_DIM, font=(FONT, 10))
     x0, x1, yb = 120, w - 120, 236
-    cv.create_rectangle(x0, yb, x1, yb + 4, fill="#1a2747", outline="")
+    cv.create_rectangle(x0, yb, x1, yb + 4, fill="#2a2a2e", outline="")
     bar = cv.create_rectangle(x0, yb, x0, yb + 4, fill=C_ACCENT, outline="")
     cv.create_text(w / 2, h - 18, text=COPYRIGHT, fill=C_DIM, font=(FONT, 8))
     sp._keep = keep

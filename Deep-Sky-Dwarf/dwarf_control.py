@@ -119,12 +119,13 @@ C = {
     "get_state": (14, 16405),
     "set_exposure": (15, 16700), "set_gain": (15, 16701), "set_int_param": (15, 16703),
     "set_ircut": (1, 10031),
+    "eq_start": (3, 11018), "eq_stop": (3, 11019),
     "photo_tele": (1, 10002), "photo_wide": (2, 12022),
     "timelapse_start_tele": (1, 10033), "timelapse_stop_tele": (1, 10034),
     "timelapse_start_wide": (2, 12025), "timelapse_stop_wide": (2, 12026),
 }
 # where each reply keeps its result code (default: field 1)
-CODE_FIELD = {16405: 7, 16102: 2, 16100: 3, 16108: 2, 16101: 2}
+CODE_FIELD = {16405: 7, 16102: 2, 16100: 3, 16108: 2, 16101: 2, 11018: 3}
 
 STEP_TEXT = {"set_time": "setting the clock", "set_tz": "setting the time zone", "set_location": "setting the location",
              "get_state": "reading its status", "switch_mode": "switching to astro mode",
@@ -132,7 +133,8 @@ STEP_TEXT = {"set_time": "setting the clock", "set_tz": "setting the time zone",
              "preview_quality": "setting preview quality", "calibrate": "calibrating", "goto_dso": "GoTo",
              "goto_solar": "GoTo", "start_capture": "starting the shoot", "sched_get_all": "reading schedules",
              "sched_sync": "sending the schedule", "sched_delete": "deleting the schedule",
-             "astro_af": "autofocusing", "go_live": "finishing the last shoot"}
+             "astro_af": "autofocusing", "go_live": "finishing the last shoot",
+             "eq_start": "checking the EQ alignment", "eq_stop": "stopping the EQ check"}
 
 SILENT_TEXT = ("The telescope accepted the connection but isn't answering anything (the live picture can still "
                "work while this happens).\n\n"
@@ -145,6 +147,12 @@ SILENT_TEXT = ("The telescope accepted the connection but isn't answering anythi
 BUSY_CODES = (-11501, -11509, -10514, -10507)
 
 ASTRO_STATE = {0: "idle", 1: "running", 2: "stopping", 3: "stopped", 4: "plate solving"}
+
+
+def _dbl(fields, num):
+    """A protobuf double (wire type 1, read as a raw 64-bit number) back to a float."""
+    v = fields.get(num, [0])[0]
+    return struct.unpack("<d", struct.pack("<Q", v))[0] if isinstance(v, int) else 0.0
 
 
 class ControlError(Exception):
@@ -190,7 +198,7 @@ def log_path():
 
 
 CMD_NAMES = {v[1]: k for k, v in C.items()}
-CMD_NAMES.update({15273: "notify photo state", 15276: "notify timelapse state", 15287: "notify timelapse progress",
+CMD_NAMES.update({15239: "notify EQ state", 15273: "notify photo state", 15276: "notify timelapse state", 15287: "notify timelapse progress",
                   15200: "notify tele/wide matching", 15201: "notify battery", 15202: "notify charging", 15203: "notify storage",
                   15208: "notify capture state", 15209: "notify progress", 15210: "notify calibration",
                   15211: "notify goto", 15212: "notify tracking", 15243: "notify temperature",
@@ -431,6 +439,9 @@ class ControlSession:
             self.state["capturing"] = True
             self._last_progress_at = time.time()
             changed = "status"
+        elif cmd == 15239:
+            self.state["eq_running"] = _int(f, 1, bits=32) == 1
+            self.on_event("eq", dict(self.state))
         elif cmd in (15273, 15276):
             st = _int(f, 1, bits=32)                       # 1 = running, 0 (left out) = finished
             self._notice_at[cmd] = time.time()
@@ -654,6 +665,36 @@ class ControlSession:
         finally:
             tl["running"] = False
             self.on_event("timelapse", dict(self.state))
+
+    def eq_solve(self, lat, lon):
+        """EQ (polar alignment) check, as in the official app's EQ wizard: the telescope plate-solves and
+        reports how far its axis is from the pole, as azimuth and altitude errors in degrees."""
+        if lat is None or lon is None:
+            raise ControlError("Set your location first (Settings): EQ alignment needs it.")
+        self.ensure_astro()
+        self.state["eq_running"] = True
+        try:
+            code, data = self.request("eq_start", f_double(1, lon) + f_double(2, lat), timeout=300)
+        finally:
+            self.state["eq_running"] = False
+        f = _parse(data or b"")
+        azi, alt = _dbl(f, 1), _dbl(f, 2)
+        if code != 0:
+            why = {-11516: "it couldn't work out the alignment - make sure the sky is clear, the scope is "
+                           "focused, and it's tilted to your latitude and facing the pole, then try again",
+                   -11511: "it needs to be calibrated first (Calibrate)"}.get(code, dwarf_errors.describe(code))
+            err = ControlError(f"EQ alignment didn't work: {why}.")
+            err.code = code
+            raise err
+        self.state["eq"] = {"azi": azi, "alt": alt, "at": time.time()}
+        self.log.write(f"   EQ alignment: azimuth error {azi:+.2f} deg, altitude error {alt:+.2f} deg")
+        return azi, alt
+
+    def eq_stop(self):
+        try:
+            self.request("eq_stop", timeout=8)
+        finally:
+            self.state["eq_running"] = False
 
     def calibrate(self):
         self.ensure_astro()

@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.15
+DEEP SKY DWARF  2.16
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -83,6 +83,12 @@ FULL CONTROL
   Under the mode buttons (Full Control only):
    Calibrate   - align the telescope with the sky (once per setup)
    Auto Focus  - focus on stars automatically (point at a star field)
+   EQ Mode     - polar alignment for EQ mode, after focusing. Tilt the
+                 DWARF to your latitude on a tripod head or wedge, face it
+                 north (south below the equator), then Measure Alignment:
+                 the telescope recognises stars and shows how far off it
+                 is, left/right (azimuth) and up/down (altitude). Adjust
+                 and measure again until both are under 1 degree (green).
    Focus - / + - tap for a small step, hold to keep moving
                  (- = nearer, + = farther / infinity)
   Under the live picture:
