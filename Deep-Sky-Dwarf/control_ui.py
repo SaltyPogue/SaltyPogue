@@ -6,6 +6,7 @@ Mixed into the App class in dwarf_viewer.py (uses its canvas, event queue and he
 """
 
 import io
+import math
 import os
 import threading
 import time
@@ -22,6 +23,12 @@ import dwarf_errors
 import dwarf_schedule as ds
 from theme import (FONT, C_TEXT, C_DIM, C_BTN, C_BTN_HOVER, C_ACCENT, C_ACCENT_HOVER, C_PANEL, C_FIELD,
                    C_LINE, C_GOOD, C_WARN, C_BAD)
+
+
+def _blend(c1, c2, t):
+    a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#" + "".join(f"{int(x + (y - x) * t):02x}" for x, y in zip(a, b))
 
 TZ_BY_OFFSET = {-10: "Pacific/Honolulu", -9: "America/Anchorage", -8: "America/Los_Angeles", -7: "America/Denver",
                 -6: "America/Chicago", -5: "America/New_York", -4: "America/Halifax", -3: "America/Sao_Paulo",
@@ -364,6 +371,8 @@ class ControlUI:
                     "plate solving": f"Calibrating: recognising stars (attempt {data.get('solves', 0)})...",
                     "stopped": "Calibration finished.", "idle": "Ready"}.get(st, st)
             P["cal_status"].configure(text=text, fg=C_GOOD if st == "stopped" else C_TEXT)
+        if kind in ("tracking", "goto", "status", "capture"):
+            self.update_tracking_panel()
         if kind == "goto":
             st = data.get("goto", "")
             text = {"running": "Moving to the target...", "plate solving": "Fine-tuning position (recognising stars)...",
@@ -585,6 +594,14 @@ class ControlUI:
     def _goto_frame(self, P):
         f = tk.Frame(self.canvas, bg=C_PANEL)
         pad = {"padx": 14, "anchor": "w"}
+        box = tk.Frame(f, bg=C_FIELD, highlightthickness=1, highlightbackground=C_LINE)
+        box.pack(fill="x", padx=14, pady=(10, 0))
+        self.lbl(box, "TRACKING", 9, C_DIM, True).pack(anchor="w", padx=10, pady=(8, 0))
+        P["track_main"] = self.lbl(box, "Not tracking anything", 13, C_DIM, True, wraplength=280, justify="left")
+        P["track_main"].pack(anchor="w", padx=10, pady=(2, 0))
+        P["track_sub"] = self.lbl(box, "", 9, C_DIM, wraplength=280, justify="left")
+        P["track_sub"].pack(anchor="w", padx=10, pady=(0, 8))
+        P["track_shown"] = None
         self.lbl(f, "1  Calibrate (once per setup)", 11, C_TEXT, True).pack(pady=(10, 2), **pad)
         row = tk.Frame(f, bg=C_PANEL)
         row.pack(fill="x", **pad)
@@ -716,7 +733,41 @@ class ControlUI:
         self.run_bg(fn, done)
 
     def do_stop_goto(self):
-        self.run_bg(self.control.stop_goto, lambda r: self._panel["goto_status"].configure(text="GoTo stopped."))
+        self.run_bg(self.control.stop_goto, lambda r: self._panel["goto_status"].configure(
+            text=self.err_text(r) if isinstance(r, Exception) else "GoTo stopped.",
+            fg=C_BAD if isinstance(r, Exception) else C_TEXT))
+
+    @staticmethod
+    def tracking_name(st):
+        p = (st.get("progress") or {}) if st.get("capturing") else {}
+        # while shooting, the name the telescope reports for the shoot is the most reliable
+        return (p.get("target") or st.get("tracking_target") or st.get("goto_target") or "").strip()
+
+    def update_tracking_panel(self, force=False):
+        """Keep the TRACKING box on the GoTo tab in step with the telescope (called many times a second)."""
+        P = getattr(self, "_panel", None)
+        if not P or "track_main" not in P:
+            return
+        st = self.control.state if self.control and self.in_control(P.get("ip")) else {}
+        name = self.tracking_name(st)
+        if st.get("goto") in ("running", "plate solving"):
+            mode, main, sub = "moving", f"Moving to {st.get('goto_target') or name or 'the target'}...", \
+                "It will lock on when it gets there."
+        elif st.get("capturing"):
+            mode, main, sub = "tracking", "\u25cf  " + (name or "Current target"), "Locked on and shooting"
+        elif st.get("tracking"):
+            mode, main, sub = "tracking", "\u25cf  " + (name or "Current target"), "Locked on: the telescope is " \
+                "following it across the sky"
+        else:
+            mode, main, sub = "idle", "Not tracking anything", ("" if st else "Turn on Full Control to see this.")
+        shown = (mode, main, sub)
+        if shown != P["track_shown"] or force:
+            P["track_shown"] = shown
+            P["track_main"].configure(text=main, fg={"moving": C_WARN, "idle": C_DIM}.get(mode, "#ff3b3b"))
+            P["track_sub"].configure(text=sub)
+        if mode == "tracking":           # gentle red pulse, like LOCKED ON under the picture
+            t = (math.sin(time.time() * 3.2) + 1) / 2
+            P["track_main"].configure(fg=_blend("#7a1a20", "#ff3b3b", t))
 
     # ----- Shoot tab
 
@@ -804,9 +855,20 @@ class ControlUI:
         self.run_bg(work, done)
 
     def do_stop_shoot(self):
-        self.run_bg(self.control.stop_capture,
-                    lambda r: self._panel["shoot_status"].configure(text="Stopping the shoot... the stacked image "
-                                                                         "is saved on the telescope.", fg=C_TEXT))
+        P = self._panel
+        P["shoot_status"].configure(text="Stopping the shoot and saving the stacked image... (up to a minute)",
+                                    fg=C_TEXT)
+
+        def done(r):
+            P = getattr(self, "_panel", None)
+            if not P:
+                return
+            if isinstance(r, Exception):
+                P["shoot_status"].configure(text=self.err_text(r), fg=C_BAD)
+            else:
+                P["shoot_status"].configure(text="Shoot stopped and saved on the telescope. Ready for the next "
+                                                 "GoTo. (You can close the Finish screen on the phone.)", fg=C_GOOD)
+        self.run_bg(self.control.stop_capture, done)
 
     # ------------------------------------------------------------------ Atlas picker
 

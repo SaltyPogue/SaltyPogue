@@ -82,7 +82,7 @@ C = {
     "preview_quality": (1, 10050),
     "calibrate": (3, 11000), "stop_calibrate": (3, 11001), "goto_dso": (3, 11002),
     "goto_solar": (3, 11003), "stop_goto": (3, 11004),
-    "start_capture": (3, 11005), "stop_capture": (3, 11006),
+    "start_capture": (3, 11005), "stop_capture": (3, 11006), "go_live": (3, 11010),
     "joystick": (6, 14006), "joystick_stop": (6, 14008),
     "focus_step": (8, 15001), "focus_cont": (8, 15002), "focus_cont_stop": (8, 15003),
     "astro_af": (8, 15004), "astro_af_stop": (8, 15005),
@@ -100,7 +100,10 @@ STEP_TEXT = {"set_time": "setting the clock", "set_tz": "setting the time zone",
              "preview_quality": "setting preview quality", "calibrate": "calibrating", "goto_dso": "GoTo",
              "goto_solar": "GoTo", "start_capture": "starting the shoot", "sched_get_all": "reading schedules",
              "sched_sync": "sending the schedule", "sched_delete": "deleting the schedule",
-             "astro_af": "autofocusing"}
+             "astro_af": "autofocusing", "go_live": "finishing the last shoot"}
+
+# "the telescope is still busy with the last shoot" - cleared by finishing it (GO_LIVE)
+BUSY_CODES = (-11501, -11509, -10514, -10507)
 
 ASTRO_STATE = {0: "idle", 1: "running", 2: "stopping", 3: "stopped", 4: "plate solving"}
 
@@ -148,7 +151,7 @@ CMD_NAMES.update({15201: "notify battery", 15202: "notify charging", 15203: "not
                   15234: "notify stream type", 15255: "notify exposure countdown",
                   15261: "notify system task state", 15264: "notify camera setting",
                   15267: "notify shooting mode", 15288: "notify long-exposure progress",
-                  15292: "notify sensor temperature"})
+                  15292: "notify sensor temperature", 11036: "shoot saved"})
 
 
 class Log:
@@ -203,6 +206,12 @@ class ControlSession:
         self._capture_running = False     # from the telescope's capture-state notices (cmd 15208)
         self._capture_started_at = 0.0
         self._last_progress_at = 0.0
+        self._stop_seq = 0
+        self._tracking_notice_at = 0.0
+        self._capture_state_at = {}       # 15208 state -> when it last arrived
+        self._needs_finish = False        # a shoot ended and hasn't been "finished" (GO_LIVE) yet
+        self._finish_lock = threading.Lock()
+        self._user_stopping = False
         self.log = get_log()
         self.log.write(f"Deep Sky Dwarf control log - telescope {ip}")
 
@@ -287,7 +296,9 @@ class ControlSession:
     def ok(self, name, data=b"", timeout=30.0, what="That"):
         code, reply = self.request(name, data, timeout)
         if code != 0:
-            raise ControlError(f"{what} didn't work: {dwarf_errors.describe(code)}.")
+            err = ControlError(f"{what} didn't work: {dwarf_errors.describe(code)}.")
+            err.code = code
+            raise err
         return reply
 
     def _reader(self):
@@ -373,6 +384,14 @@ class ControlSession:
             changed = "status"
         elif cmd == 15208:
             st = _int(f, 1, bits=32)
+            self.log.write(f"   capture state: {ASTRO_STATE.get(st, st)}")
+            self._capture_state_at[st] = time.time()
+            if st == 3:
+                # the shoot ended (stopped or all frames done). The phone app now shows its Finish/Edit
+                # screen, and the telescope treats the shoot as open until Finish (GO_LIVE) is sent.
+                self._needs_finish = True
+                if not self._user_stopping:
+                    threading.Thread(target=self._finish_later, daemon=True).start()
             self._capture_running = st in (1, 2)
             if self._capture_running:
                 self._capture_started_at = time.time()
@@ -391,6 +410,7 @@ class ControlSession:
                 self.state["goto_target"] = _str(f, 2)
             changed = "goto"
         elif cmd == 15212:
+            self._tracking_notice_at = time.time()
             self.state["tracking"] = _int(f, 1, bits=32) == 1          # OPERATION_STATE_RUNNING
             if _str(f, 2):
                 self.state["tracking_target"] = _str(f, 2)
@@ -453,20 +473,43 @@ class ControlSession:
         self.on_event("tracking", dict(self.state))
 
     def goto_dso(self, ra_hours, dec_deg, name):
+        seq = self._stop_seq
         self.state["tracking"] = False
-        self.ok("goto_dso", f_double(1, ra_hours) + f_double(2, dec_deg) + f_str(3, name or "Target"),
-                timeout=300, what=f"GoTo {name}")
-        self._locked(name)
+        self.state["goto_target"] = name
+        self._busy_retry(lambda: self.ok("goto_dso", f_double(1, ra_hours) + f_double(2, dec_deg) +
+                                         f_str(3, name or "Target"), timeout=300, what=f"GoTo {name}"))
+        if seq == self._stop_seq:           # not stopped by the user while it was moving
+            self._locked(name)
 
     def goto_solar(self, index, name, lat, lon):
+        seq = self._stop_seq
         self.state["tracking"] = False
-        self.ok("goto_solar", f_int(1, index) + f_double(2, lon) + f_double(3, lat) + f_str(4, name),
-                timeout=300, what=f"GoTo {name}")
-        self._locked(name)
+        self.state["goto_target"] = name
+        self._busy_retry(lambda: self.ok("goto_solar", f_int(1, index) + f_double(2, lon) + f_double(3, lat) +
+                                         f_str(4, name), timeout=300, what=f"GoTo {name}"))
+        if seq == self._stop_seq:
+            self._locked(name)
 
     def stop_goto(self):
+        """Stops a GoTo that is moving, and stops tracking the target afterwards: the telescope uses the
+        same command for both (CMD_ASTRO_STOP_GOTO, as in the official app)."""
+        self._stop_seq += 1
         self.state["tracking"] = False
-        self.request("stop_goto", timeout=8)
+        self.state["tracking_target"] = ""
+        if self.state.get("goto") in ("running", "plate solving"):
+            self.state["goto"] = "idle"
+        sent_at = time.time()
+        try:
+            self.request("stop_goto", timeout=8)
+        except ControlError:
+            # the telescope may only send its "tracking stopped" notice instead of a reply
+            if self._tracking_notice_at < sent_at or self.state.get("tracking"):
+                raise
+            self.log.write("   (telescope reports tracking stopped - done)")
+        finally:
+            self.on_event("tracking", dict(self.state))
+
+    stop_tracking = stop_goto
 
     def joystick(self, angle_deg, speed):
         """angle as on screen: 0 = up, 90 = right. speed 0..1. Repeat every ~0.1 s while held.
@@ -507,6 +550,9 @@ class ControlSession:
         self.ok("set_int_param", f_int(1, P_ASTRO_STACK_COUNT) + f_int(2, int(frames)), what="Setting frame count")
 
     def start_capture(self, filter_index):
+        return self._busy_retry(lambda: self._start_capture(filter_index))
+
+    def _start_capture(self, filter_index):
         """Start live stacking. Done as soon as the telescope replies OR reports that it is shooting:
         a DWARF mini starts but may never answer this command (field log, Dec 2026)."""
         self.state.pop("progress", None)
@@ -532,19 +578,109 @@ class ControlSession:
                 raise ControlError("The telescope didn't answer in time (starting the shoot).")
             code = slot[1][0]
             if code != 0:
-                raise ControlError(f"Starting the shoot didn't work: {dwarf_errors.describe(code)}.")
+                err = ControlError(f"Starting the shoot didn't work: {dwarf_errors.describe(code)}.")
+                err.code = code
+                raise err
         finally:
             with self._wlock:
                 if self._waiters.get(cmd) is slot:
                     del self._waiters[cmd]
 
     def stop_capture(self):
+        """Stop the shoot, wait for the telescope to save it, then finish it (like Finish on the phone).
+        A DWARF mini may not answer the stop command itself, so its 'stopped' notice also counts."""
         self._capture_running = False
         self._last_progress_at = 0.0
+        self._user_stopping = True
+        module, cmd = C["stop_capture"]
+        ev = threading.Event()
+        slot = [ev, None]
+        with self._wlock:
+            self._waiters[cmd] = slot
+        sent_at = time.time()
         try:
-            self.request("stop_capture", timeout=15)
+            self.send_nowait("stop_capture")
+            deadline = sent_at + 15
+            while time.time() < deadline and not ev.is_set():
+                if self._capture_state_at.get(3, 0) >= sent_at or self._capture_state_at.get(2, 0) >= sent_at:
+                    self.log.write("   (telescope reports the shoot is stopping - done)")
+                    break
+                ev.wait(0.25)
+            else:
+                if not ev.is_set():
+                    self.log.write("!! no reply to stop_capture and no stopped notice after 15 s")
+            # wait (briefly) for it to finish saving the stacked image
+            end = time.time() + 20
+            while time.time() < end and self._capture_state_at.get(3, 0) < sent_at and self.alive:
+                time.sleep(0.25)
+            if self._capture_state_at.get(3, 0) >= sent_at or self._needs_finish:
+                self._needs_finish = True
+            self.finish_session()
         finally:
+            self._user_stopping = False
             self.state["capturing"] = False
+            with self._wlock:
+                if self._waiters.get(cmd) is slot:
+                    del self._waiters[cmd]
+
+    def _finish_later(self):
+        time.sleep(3)                         # let it finish saving first
+        try:
+            self.finish_session()
+        except Exception as e:
+            self.log.write(f"!! finishing the shoot failed: {e}")
+
+    def finish_session(self, force=False):
+        """Send GO_LIVE: the same as tapping Finish on the phone app's end-of-shoot screen. Without it
+        the telescope refuses a new shoot as busy (CODE_ASTRO_FUNCTION_BUSY). Done = reply or the
+        capture 'idle' notice. Never raises: returns True if the telescope confirmed."""
+        if not (self._needs_finish or force) or not self.alive:
+            return True
+        with self._finish_lock:
+            if not (self._needs_finish or force):
+                return True
+            module, cmd = C["go_live"]
+            ev = threading.Event()
+            slot = [ev, None]
+            with self._wlock:
+                self._waiters[cmd] = slot
+            sent_at = time.time()
+            self.log.write("   finishing the last shoot (same as Finish on the phone app)")
+            try:
+                self.send_nowait("go_live")
+                deadline = sent_at + 15
+                while time.time() < deadline:
+                    if ev.wait(0.25):
+                        code = slot[1][0] if slot[1] else -1
+                        if code == 0:
+                            break
+                        self.log.write(f"   finish reply code {code} ({dwarf_errors.describe(code)})")
+                        return False
+                    if self._capture_state_at.get(0, 0) >= sent_at:
+                        self.log.write("   (telescope reports idle - finished)")
+                        break
+                else:
+                    self.log.write("!! no answer to finish after 15 s")
+                    return False
+                self._needs_finish = False
+                return True
+            finally:
+                with self._wlock:
+                    if self._waiters.get(cmd) is slot:
+                        del self._waiters[cmd]
+
+    def _busy_retry(self, fn):
+        """Run fn; if the telescope says it's still busy with an old shoot, finish it and try once more."""
+        self.finish_session()
+        try:
+            return fn()
+        except ControlError as e:
+            if getattr(e, "code", None) not in BUSY_CODES:
+                raise
+            self.log.write("   telescope busy with an earlier shoot: finishing it and trying again")
+            self.finish_session(force=True)
+            time.sleep(1)
+            return fn()
 
     # ---------- schedules
 

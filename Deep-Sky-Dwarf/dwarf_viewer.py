@@ -1270,6 +1270,7 @@ class App(ControlUI):
         lens_name = LENSES[self.lens][0]
         self._render_sensor_age()
         self._update_lock_status()
+        self.update_tracking_panel()
 
         if reader.state in ("live", "reconnecting"):
             frame, fid = reader.latest()
