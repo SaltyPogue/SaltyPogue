@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.18
+DEEP SKY DWARF  2.19
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -174,6 +174,10 @@ TROUBLESHOOTING
 * "Failed to start embedded python interpreter" -> you are running an old
   single-file build. Run BUILD_APP.bat again: it now builds a normal folder
   of files (the App folder), which antivirus programs don't interrupt.
+* Telescope shows "(Currently Offline)" after its address changed ->
+  click Search Again: it's recognised by its Wi-Fi hardware (MAC) address
+  and moved to its new address. To stop the address changing at all,
+  reserve one for it in your router (DHCP reservation / static lease).
 * "The telescope isn't answering" -> the DWARFLAB phone app is usually still
   holding it (e.g. its end-of-shoot Finish screen). Tap Finish, swipe the
   app away, try again; if needed restart the telescope.

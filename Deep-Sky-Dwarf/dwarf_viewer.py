@@ -15,6 +15,8 @@ Unofficial tool. Not made by or affiliated with DWARFLAB.
 """
 
 import os
+import re
+import subprocess
 import sys
 
 # Low-latency settings for the video decoder. Must be set before cv2 is imported.
@@ -53,7 +55,7 @@ from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.18"
+APP_VERSION = "2.19"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -210,6 +212,63 @@ def find_dwarfs():
         hits = [ip for ip, ok in zip(candidates, pool.map(lambda a: port_open(a, CONTROL_PORT), candidates)) if ok]
         names = list(pool.map(guess_model, hits))
     return dict(zip(hits, names))
+
+
+_MAC_RE = re.compile(r"([0-9a-fA-F]{2}(?:[-:][0-9a-fA-F]{2}){5})")
+
+
+def mac_for(ip):
+    """The telescope's Wi-Fi hardware (MAC) address, from this computer's own address table (ARP). It never
+    changes, unlike the IP address the router hands out. None if it can't be found."""
+    try:
+        if os.name == "nt":
+            out = subprocess.run(["arp", "-a", ip], capture_output=True, text=True, timeout=4,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+            for line in out.splitlines():
+                if line.split()[:1] == [ip]:
+                    m = _MAC_RE.search(line)
+                    if m:
+                        return m.group(1).lower().replace("-", ":")
+        else:
+            with open("/proc/net/arp") as f:
+                for line in f.read().splitlines()[1:]:
+                    parts = line.split()
+                    if parts and parts[0] == ip and parts[3] != "00:00:00:00:00:00":
+                        return parts[3].lower()
+    except Exception:
+        pass
+    return None
+
+
+def merge_scan(cameras, macs, found, found_macs):
+    """Fold a search into the saved telescopes. A telescope whose IP address changed is recognised by its MAC
+    address (or, for one saved before MACs were kept, by being the only offline one of that model) and moved
+    to its new address, keeping its name. Returns (cameras, macs, moved) with moved = [(old_ip, new_ip)]."""
+    cameras, macs, moved = dict(cameras), dict(macs), []
+    generic = "DWARF Telescope"
+    for ip, name in found.items():
+        mac = found_macs.get(ip)
+        old = macs.get(mac) if mac else None
+        if old and old != ip and old in cameras:
+            moved.append((old, ip))
+            keep = cameras.pop(old)
+            cameras[ip] = keep if keep != generic else name
+        elif ip not in cameras:
+            known = set(macs.values())
+            offline = [o for o in cameras if o not in found and o not in known and cameras[o] == name
+                       and name != generic]
+            if len(offline) == 1 and len([n for i, n in found.items() if n == name and i not in cameras]) == 1:
+                moved.append((offline[0], ip))
+                cameras.pop(offline[0])
+            cameras[ip] = name
+        elif cameras[ip] == generic:
+            cameras[ip] = name
+        if mac:
+            for m, i in list(macs.items()):        # a MAC lives at one address only
+                if i == ip and m != mac:
+                    del macs[m]
+            macs[mac] = ip
+    return cameras, macs, moved
 
 
 # --------------------------------------------------------------------------- video
@@ -760,10 +819,21 @@ class App(ControlUI):
                 kind, data = self.events.get_nowait()
                 if kind == "scan_done":
                     self.scanning = False
-                    for ip, name in data.items():
-                        if ip not in self.cameras or self.cameras[ip] == "DWARF Telescope":
-                            self.cameras[ip] = name
-                    self._found_now = set(data)
+                    found, found_macs = data if isinstance(data, tuple) else (data, {})
+                    self.cameras, macs, moved = merge_scan(self.cameras, self.settings.get("macs", {}),
+                                                           found, found_macs)
+                    self.settings["macs"] = macs
+                    self.settings["cameras"] = dict(self.cameras)
+                    for old, new in moved:
+                        if self.settings.get("last") == old:
+                            self.settings["last"] = new
+                        self.sensor_cache.pop(old, None)
+                    try:
+                        save_settings(self.settings)
+                    except OSError:
+                        pass
+                    self._moved = moved
+                    self._found_now = set(found)
                     if getattr(self, "on_scan_done", None):
                         self.on_scan_done()
                 elif kind == "status":
@@ -795,7 +865,8 @@ class App(ControlUI):
                 found = find_dwarfs()
             except Exception:
                 found = {}
-            self.events.put(("scan_done", found))
+            macs = {ip: m for ip, m in ((ip, mac_for(ip)) for ip in found) if m}
+            self.events.put(("scan_done", (found, macs)))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -843,7 +914,10 @@ class App(ControlUI):
             if self.scanning:
                 self.canvas.itemconfigure(status, text="Looking for telescopes on your Wi-Fi...")
             elif self.cameras:
-                self.canvas.itemconfigure(status, text="Click a telescope to watch its live view")
+                moved = getattr(self, "_moved", [])
+                self.canvas.itemconfigure(status, text="Click a telescope to watch its live view" + (
+                    "\n" + "   ".join(f"{self.cameras.get(n, 'Telescope')} moved {o} \u2192 {n}" for o, n in moved)
+                    if moved else ""))
             else:
                 self.canvas.itemconfigure(
                     status,
@@ -968,7 +1042,10 @@ class App(ControlUI):
             "*  Found but no picture: open LIVE in the DWARFLAB app and wait a\n"
             "    few seconds. This window keeps trying on its own.\n"
             "*  No home Wi-Fi? Connect this computer to the DWARF's own Wi-Fi\n"
-            "    network instead. It will appear at 192.168.88.1.\n\n"
+            "    network instead. It will appear at 192.168.88.1.\n"
+            "*  Address keeps changing? Search Again finds it at its new address\n"
+            "    (it's recognised by its Wi-Fi hardware address). To stop it changing,\n"
+            "    reserve an address for it in your router (DHCP reservation).\n\n"
             f"{APP_NAME} {APP_VERSION}  -  {COPYRIGHT}\n"
             "Unofficial tool, not made by or affiliated with DWARFLAB."
         )
