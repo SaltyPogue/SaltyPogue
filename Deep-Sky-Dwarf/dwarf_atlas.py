@@ -79,6 +79,32 @@ def stellarium_running():
         return False
 
 
+# Which catalogue designation to use as a target's name (Stellarium spells them like "SH 2-301").
+_CATALOGS = (("M", "M{n}"), ("SH 2-", "Sh2-{n}"), ("NGC", "NGC {n}"), ("IC", "IC {n}"), ("C", "Caldwell {n}"),
+             ("LBN", "LBN {n}"), ("LDN", "LDN {n}"), ("B", "Barnard {n}"), ("VDB", "vdB {n}"), ("CR", "Cr {n}"),
+             ("MEL", "Mel {n}"), ("ABELL", "Abell {n}"), ("PGC", "PGC {n}"), ("UGC", "UGC {n}"))
+
+
+def catalog_name(designations):
+    """'C 9 - SH 2-155 - LBN 529' -> 'Sh2-155'. Messier first, then Sharpless, NGC, IC, ..."""
+    if not designations:
+        return ""
+    parts = [d.strip() for d in str(designations).split(" - ") if d.strip()]
+    for prefix, fmt in _CATALOGS:
+        for d in parts:
+            up = d.upper()
+            if up.startswith(prefix):
+                rest = d[len(prefix):].strip()
+                if rest and (rest[0].isdigit() or prefix.endswith("-")):
+                    return fmt.format(n=rest)
+    return parts[0] if parts else ""
+
+
+def _coord_name(ra_deg, dec):
+    h = (ra_deg / 15.0) % 24
+    return f"RA {int(h)}h{int(h % 1 * 60):02d}m Dec {dec:+.1f}\u00b0"
+
+
 def _object_from_info(info):
     """Turn Stellarium's info map into our target dict. RA/Dec in J2000."""
     def num(*keys):
@@ -95,8 +121,10 @@ def _object_from_info(info):
     dec = num("decJ2000", "dec_J2000", "dec")
     if ra_deg is None or dec is None:
         return None
-    name = info.get("name") or info.get("localized-name") or "Target"
-    common = info.get("localized-name") if info.get("localized-name") != name else ""
+    catalog = catalog_name(info.get("designations"))
+    proper = info.get("localized-name") or info.get("name") or ""
+    name = catalog or info.get("name") or proper or _coord_name(ra_deg, dec)
+    common = proper if proper and proper != name else ""
     kind = info.get("object-type") or info.get("type") or ""
     planet = None
     lname = str(name).lower()

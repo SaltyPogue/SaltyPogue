@@ -361,12 +361,12 @@ class ControlUI:
         models = {"mini" if "mini" in n.lower() else "dwarf3" for n in self.cameras.values() if "DWARF" in n}
         return models.pop() if len(models) == 1 else "dwarf3"
 
-    def push_ready_plans(self, ip):
+    def push_ready_plans(self, ip, only=None, then=None):
         """Send every saved plan for this telescope's model that is within 12 hours of starting."""
         if not self.in_control(ip) or getattr(self, "_pushing_plans", False):
             return
         ctl = self.control
-        ready = dp.ready_for(ctl.model)
+        ready = [p for p in dp.ready_for(ctl.model) if only is None or p["id"] == only]
         if not ready:
             return
         self._pushing_plans = True
@@ -405,6 +405,8 @@ class ControlUI:
             self.info("Saved plans", "\n\n".join(lines) + ("\n\nThey run on the telescope by themselves; see "
                                                            "Schedules." if ok else ""),
                       kind="info" if not bad else "warn")
+            if then:
+                then()
         self.run_bg(work, done)
 
     def _plan_watch(self, ip):
@@ -1269,22 +1271,27 @@ class ControlUI:
         start_e, end_e = self.entry(g, 10), self.entry(g, 10)
         exp_v, gain_v = tk.StringVar(value="30"), tk.StringVar(value="80")
         filt_v, frames_v = tk.StringVar(value=dc.FILTERS[0][2]), tk.StringVar(value="100")
-        rows = (("Night", self.option(g, day_v, nights, 14)),
+        tname_e = self.entry(g, 22)
+        frames_sb = tk.Spinbox(g, from_=1, to=9999, textvariable=frames_v, width=8, font=(FONT, 11),
+                               bg=C_FIELD, fg=C_TEXT, buttonbackground=C_BTN, relief="flat",
+                               disabledbackground="#1a2440", disabledforeground=C_DIM)
+        rows = (("Name", tname_e),
+                ("Night", self.option(g, day_v, nights, 14)),
                 ("Start", start_e), ("End", end_e),
                 ("Exposure (s)", self.option(g, exp_v, [n for n, _ in dc.exposures_for("mini")], 8)),
                 ("Gain", self.option(g, gain_v, [str(x) for x in dc.GAINS], 8)),
                 ("Filter", self.option(g, filt_v, [x[2] for x in dc.FILTERS], 14)),
-                ("Frames", tk.Spinbox(g, from_=1, to=9999, textvariable=frames_v, width=8, font=(FONT, 11),
-                                      bg=C_FIELD, fg=C_TEXT, buttonbackground=C_BTN, relief="flat")))
+                ("Frames", frames_sb))
         for r, (lab, w) in enumerate(rows):
             self.lbl(g, lab, 10, C_TEXT).grid(row=r, column=0, sticky="w", pady=4)
             w.grid(row=r, column=1, sticky="w", padx=8, pady=4)
-        self.lbl(g, "e.g. 9:30 PM", 9, C_DIM).grid(row=1, column=2, sticky="w")
+        self.lbl(g, "e.g. 9:30 PM", 9, C_DIM).grid(row=2, column=2, sticky="w")
+        frames_note = self.lbl(g, "", 9, C_DIM, wraplength=120, justify="left")
+        frames_note.grid(row=len(rows) - 1, column=2, sticky="w")
         tr = tk.Frame(right, bg=C_PANEL)
         tr.pack(anchor="w", pady=8)
         self.btn(tr, "Apply changes", lambda: apply(), size=10).pack(side="left")
         self.btn(tr, "Best time tonight", lambda: suggest(), size=10).pack(side="left", padx=6)
-        self.btn(tr, "Fill frames", lambda: fill_frames(), size=10).pack(side="left")
         t_msg = self.lbl(right, "", 10, C_BAD, wraplength=380, justify="left")
         t_msg.pack(anchor="w")
 
@@ -1338,6 +1345,8 @@ class ControlUI:
             t = tasks[i]
             t_name.configure(text=t["name"] + (f"  ({t['common']})" if t.get("common") and t["common"] != t["name"] else ""))
             t_vis.configure(text=da.describe_visibility(t, lat, lon))
+            tname_e.delete(0, "end")
+            tname_e.insert(0, t["name"])
             day_v.set(night_of(t["start"]))
             for e_, v in ((start_e, fmt_time(t["start"])), (end_e, fmt_time(t["end"]))):
                 e_.delete(0, "end")
@@ -1347,6 +1356,7 @@ class ControlUI:
             filt_v.set(next(x[2] for x in dc.FILTERS if x[1] == t["filter_index"]))
             frames_v.set(str(t["frames"]))
             t_msg.configure(text="")
+            recalc()
 
         def on_select(_=None):
             s = lb.curselection()
@@ -1367,7 +1377,8 @@ class ControlUI:
             except Exception:
                 t_msg.configure(text="Check the times (like 9:30 PM) and frames (a whole number).", fg=C_BAD)
                 return False
-            t.update(start=start, end=end, exposure=exp_v.get(), gain=int(gain_v.get()), frames=frames,
+            t.update(name=tname_e.get().strip() or t["name"],
+                     start=start, end=end, exposure=exp_v.get(), gain=int(gain_v.get()), frames=frames,
                      filter_index=next(x[1] for x in dc.FILTERS if x[2] == filt_v.get()))
             redraw(t)
             t_msg.configure(text="Updated.", fg=C_GOOD)
@@ -1395,14 +1406,34 @@ class ControlUI:
                 start, end = round5(busy_until + timedelta(minutes=5)), round5(busy_until + timedelta(minutes=65))
                 t_msg.configure(text="This target isn't well placed that night; check the times.", fg=C_WARN)
             t["start"], t["end"] = start, end
-            t["frames"] = max(1, int((end - start).total_seconds() * 0.85 / float(t["exposure"])))
+            t["frames"] = frames_for(start, end, t["exposure"])
             redraw(t)
 
-        def fill_frames():
-            if apply():
-                t = tasks[sel["i"]]
-                t["frames"] = max(1, int((t["end"] - t["start"]).total_seconds() * 0.85 / float(t["exposure"])))
-                redraw(t)
+        def frames_for(start, end, exposure):
+            """Frames that fit between start and end, leaving ~15% for focusing and the gaps between frames."""
+            return max(1, int((end - start).total_seconds() * 0.85 / float(exposure)))
+
+        def recalc(*_):
+            """With valid times the frame count is worked out (and the box greyed out); otherwise typed in."""
+            try:
+                start, end = to_dt(start_e.get(), day_v.get()), to_dt(end_e.get(), day_v.get())
+                if end <= start:
+                    end += timedelta(days=1)
+                n = frames_for(start, end, exp_v.get())
+            except Exception:
+                frames_sb.configure(state="normal")
+                frames_note.configure(text="Enter the times and this fills in by itself")
+                return
+            frames_v.set(str(n))
+            frames_sb.configure(state="disabled")
+            mins = int((end - start).total_seconds() // 60)
+            frames_note.configure(text=f"{mins // 60} h {mins % 60:02d} min \u00f7 {exp_v.get()} s")
+
+        for e_ in (start_e, end_e):
+            e_.bind("<KeyRelease>", recalc)
+            e_.bind("<FocusOut>", recalc)
+        exp_v.trace_add("write", recalc)
+        day_v.trace_add("write", recalc)
 
         def add():
             self.open_atlas(picked_target, parent=d, allow_planets=False, title="Add a target")
@@ -1520,6 +1551,20 @@ class ControlUI:
         if tasks:
             redraw(tasks[0])
         d.grab_set()
+
+    def plan_actions(self, text, p, ip, refresh):
+        """Edit / Send now / Delete buttons for a saved plan in the Schedules list."""
+        row = tk.Frame(text, bg=C_PANEL)
+        self.btn(row, "Edit", lambda: self.open_schedule_editor(None, plan=p, on_saved=refresh), size=9) \
+            .pack(side="left", padx=2)
+        if self.in_control(ip) and dp.state(p) == "ready" and self.control.model == p.get("model"):
+            def send_now():
+                self.push_ready_plans(ip, only=p["id"], then=refresh)
+            self.btn(row, "Send now", send_now, "accent", 9).pack(side="left", padx=2)
+        self.btn(row, "Delete", lambda: self.confirm(
+            "Delete plan?", f"Delete the plan \"{p['name']}\" from this PC?", "Delete",
+            lambda: (dp.delete(p["id"]), refresh())), size=9).pack(side="left", padx=2)
+        text.window_create("end", window=row, padx=10)
 
     def schedule_actions(self, text, sch, ip, refresh):
         """Edit / Delete buttons inside the schedule list (Full Control only)."""

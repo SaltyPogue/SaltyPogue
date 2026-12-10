@@ -36,7 +36,7 @@ import urllib.request
 import webbrowser
 import math
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import cv2
@@ -45,14 +45,15 @@ from PIL import Image, ImageTk
 
 import tkinter as tk
 
+import dwarf_plans as dp
 import dwarf_schedule as ds
 import dwarf_status as dst
-from control_ui import ControlUI
+from control_ui import ControlUI, fmt_time as fmt_clock
 from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.12"
+APP_VERSION = "2.13"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -1183,7 +1184,33 @@ class App(ControlUI):
             text.configure(state="normal")
             text.delete("1.0", "end")
             text.insert("end", msg, "big")
+            render_plans()
             text.configure(state="disabled")
+
+        def render_plans():
+            """Plans saved on this PC for this telescope that haven't been sent yet."""
+            model = "mini" if "mini" in name.lower() else "dwarf3" if "DWARF 3" in name else None
+            waiting = [p for p in dp.load() if (model is None or p.get("model") == model)
+                       and dp.state(p) in ("waiting", "ready", "missed")]
+            if not waiting:
+                return
+            waiting.sort(key=lambda p: dp.first_start(p) or datetime.max)
+            text.insert("end", "\n\n" + "\u2550" * 400 + "\n", "rule")
+            text.insert("end", "Saved on this PC \u2013 waiting to be sent\n", "h1")
+            text.insert("end", "Sent by themselves when Full Control connects, once within 12 hours of starting.\n",
+                        "meta")
+            for p in waiting:
+                st = dp.state(p)
+                head, line = dp.describe(p)
+                text.insert("end", "\n" + p["name"] + "   ", "target")
+                text.insert("end", {"waiting": "Waiting", "ready": "Ready to send", "missed": "Missed"}[st],
+                            {"waiting": "planned", "ready": "active", "missed": "failed"}[st])
+                self.plan_actions(text, p, ip, fetch)
+                text.insert("end", "\n" + line + "\n", "detail")
+                for i, t in enumerate(sorted(p["tasks"], key=lambda t: t["start"]), 1):
+                    text.insert("end", f"{i}.  {t['name']}" + (f" ({t['common']})" if t.get("common") else "") +
+                                f"   {t['start'] - timedelta(hours=12):%a} {fmt_clock(t['start'])} - "
+                                f"{fmt_clock(t['end'])}   {t['frames']} x {t['exposure']} s\n", "detail")
 
         def render(schedules):
             text.configure(state="normal")
@@ -1220,6 +1247,7 @@ class App(ControlUI):
                     text.insert("end", t_label + "\n", t_kind)
                     if t_details:
                         text.insert("end", t_details + "\n", "detail")
+            render_plans()
             text.configure(state="disabled")
             count = len(schedules)
             self.canvas.itemconfigure(

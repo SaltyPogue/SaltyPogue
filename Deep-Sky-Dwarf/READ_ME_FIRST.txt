@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.12
+DEEP SKY DWARF  2.13
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -52,6 +52,15 @@ On the home screen, click "Plan a Night", then "+ New Plan".
     into their window.
   * The plan list shows each plan's status: Waiting (too early, with the
     time it can be sent), Ready, Sent, or Missed (it ended unsent).
+    The Schedules page also lists plans for that telescope that are
+    still waiting, with Edit / Send now / Delete.
+  * Each target has a Name box: rename it to anything you like. Targets
+    from Stellarium are named from their catalogue number when Stellarium
+    has no name for them (e.g. Sh2-301), Messier first, then Sharpless,
+    NGC, IC. The common name (e.g. Cave Nebula) is shown beside it.
+  * Frames fill in by themselves from the start and end times and the
+    exposure (the box is greyed out while the times are valid). About 15%
+    of the time is left for focusing and the gaps between frames.
   * In the normal schedule editor, "Save as Plan" keeps a schedule for
     later if it's more than 12 hours away.
 
