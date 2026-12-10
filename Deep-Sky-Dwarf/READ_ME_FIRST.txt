@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.14
+DEEP SKY DWARF  2.15
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -104,6 +104,11 @@ FULL CONTROL
              The telescope switches to General mode when you use this
              tab, and back to astro mode by itself for GoTo, Calibrate,
              Auto Focus and deep-sky shoots. Wide Angle is always auto.
+             A photo flashes the picture frame and shows PHOTO TAKEN
+             (green) under the picture. A running timelapse shows
+             TIMELAPSE (pulsing red) with time, shots and interval.
+             Green Start Timelapse / red Stop Timelapse: only the one
+             that applies can be clicked.
 
 
 ATLAS (choosing targets)

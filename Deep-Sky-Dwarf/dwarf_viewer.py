@@ -53,7 +53,7 @@ from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.14"
+APP_VERSION = "2.15"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -1370,8 +1370,16 @@ class App(ControlUI):
         st = self._telescope_state()
         p = st.get("progress")
         conn = getattr(self, "_connecting", None)
+        tl = st.get("timelapse") or {}
+        flash = getattr(self, "_photo_flash", None)
         if conn and conn.get("ip") == self.current_ip:
             main, sub = "CONNECTING TO THE TELESCOPE...", conn.get("step", "")
+        elif flash and time.time() < flash["until"]:
+            main, sub = "\u2713  PHOTO TAKEN", flash["text"]
+        elif st.get("photo_busy"):
+            main, sub = "\u25cf  TAKING PHOTO...", ""
+        elif tl.get("running"):
+            main, sub = "\u25cf  TIMELAPSE", self.timelapse_text(tl)
         elif st.get("capturing"):
             main = "\u25cf  SHOOTING"
             if p:
@@ -1393,8 +1401,22 @@ class App(ControlUI):
             t = (math.sin(self._pulse_phase) + 1) / 2
             if main.startswith("CONNECTING"):
                 self.canvas.itemconfigure(L["main"], fill=_blend("#5a4410", "#f2c14e", t))
+            elif "PHOTO TAKEN" in main:
+                self.canvas.itemconfigure(L["main"], fill=C_GOOD)
             else:
                 self.canvas.itemconfigure(L["main"], fill=_blend("#6e1016", "#ff3b3b", t))
+
+    def flash_photo(self, text):
+        """Brief white flash around the live picture, then PHOTO TAKEN under it for a few seconds."""
+        self._photo_flash = {"until": time.time() + 5, "text": text}
+        v = getattr(self, "_viewer", None)
+        if v:
+            box = v["box"]
+            self.canvas.itemconfigure(box, outline="#ffffff", width=6)
+            self.canvas.tag_raise(box)
+            self.root.after(180, lambda: self.canvas.itemconfigure(box, outline="#c9d6ff", width=4))
+            self.root.after(380, lambda: self.canvas.itemconfigure(box, outline="#2a3b66", width=1))
+        self._update_lock_status()
 
     def _draw_frame(self, frame):
         x0, y0, x1, y1 = self._video_area

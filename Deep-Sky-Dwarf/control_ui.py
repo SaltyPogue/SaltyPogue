@@ -516,6 +516,9 @@ class ControlUI:
             self.update_tracking_panel()
         if kind == "mode":
             self._update_photo_mode()
+        if kind in ("timelapse", "photo"):
+            self._update_photo_buttons()
+            self._update_lock_status()
         if kind == "timelapse":
             tl = data.get("timelapse") or {}
             P_ = getattr(self, "_panel", None)
@@ -1007,9 +1010,8 @@ class ControlUI:
         P["ph_wide_note"] = self.lbl(f, "", 9, C_DIM, wraplength=290, justify="left")
         P["ph_wide_note"].pack(**pad)
         P["ph_cam"].trace_add("write", lambda *a: self._photo_camera_changed())
-        row = tk.Frame(f, bg=C_PANEL)
-        row.pack(pady=(6, 8), **pad)
-        self.btn(row, "Take Photo", self.do_take_photo, "accent", 11).pack(side="left")
+        P["ph_take"] = self.btn(f, "\u25c9  Take Photo", self.do_take_photo, "accent", 12)
+        P["ph_take"].pack(pady=(6, 8), fill="x", padx=14)
         self.lbl(f, "TIMELAPSE", 10, C_DIM, True).pack(pady=(4, 0), **pad)
         tg = tk.Frame(f, bg=C_PANEL)
         tg.pack(**pad)
@@ -1020,9 +1022,16 @@ class ControlUI:
         self.option(tg, P["ph_total"], ["Until stopped"] + [f"{x} min" for x in dc.TIMELAPSE_TOTALS if x], 12) \
             .grid(row=1, column=1, sticky="w", padx=6)
         trow = tk.Frame(f, bg=C_PANEL)
-        trow.pack(pady=6, **pad)
-        self.btn(trow, "Start Timelapse", self.do_start_timelapse, "accent", 10).pack(side="left")
-        self.btn(trow, "Stop", self.do_stop_timelapse, size=10).pack(side="left", padx=6)
+        trow.pack(pady=6, fill="x", padx=14)
+        big = dict(font=(FONT, 11, "bold"), relief="flat", cursor="hand2", pady=6, fg="#ffffff",
+                   disabledforeground="#6f7a96")
+        P["tl_start"] = tk.Button(trow, text="\u25b6  Start Timelapse", bg="#2f7d4a", activebackground="#3b9a5c",
+                                  activeforeground="#ffffff", command=self.do_start_timelapse, **big)
+        P["tl_stop"] = tk.Button(trow, text="\u25a0  Stop Timelapse", bg="#9c2b2b", activebackground="#c23a3a",
+                                 activeforeground="#ffffff", command=self.do_stop_timelapse, **big)
+        P["tl_start"].pack(side="left", expand=True, fill="x")
+        P["tl_stop"].pack(side="left", expand=True, fill="x", padx=(6, 0))
+        P["tl_buttons"] = None
         P["photo_status"] = self.lbl(f, "Photos and timelapses are saved on the telescope (see Gallery / the "
                                         "DWARFLAB app).", 9, C_DIM, wraplength=290, justify="left")
         P["photo_status"].pack(pady=4, **pad)
@@ -1030,6 +1039,7 @@ class ControlUI:
 
     def _refresh_photo_options(self):
         P = self._panel
+        self._update_photo_buttons()
         model = self.control.model if self.control else "dwarf3"
         fh = P["ph_filter_holder"]
         if getattr(fh, "_model", None) != model:
@@ -1064,6 +1074,22 @@ class ControlUI:
                                   "The telescope is in astro mode - it switches to General mode when you take a "
                                   "photo or start a timelapse")
 
+    def _update_photo_buttons(self, busy=None):
+        """Start is clickable only when no timelapse runs, Stop only while one does."""
+        P = getattr(self, "_panel", None)
+        if not P or "tl_start" not in P:
+            return
+        st = self.control.state if self.control and self.in_control(P["ip"]) else {}
+        running = bool((st.get("timelapse") or {}).get("running"))
+        want = (running, busy)
+        if P["tl_buttons"] == want:
+            return
+        P["tl_buttons"] = want
+        P["tl_start"].configure(state="disabled" if running or busy else "normal",
+                                bg="#26354f" if running or busy else "#2f7d4a")
+        P["tl_stop"].configure(state="normal" if running else "disabled", bg="#9c2b2b" if running else "#26354f")
+        P["ph_take"].configure(state="disabled" if running or busy else "normal")
+
     def _photo_args(self):
         P = self._panel
         cam = "wide" if P["ph_cam"].get() == "Wide Angle" else "tele"
@@ -1079,17 +1105,22 @@ class ControlUI:
             return
         args = self._photo_args()
         P["photo_status"].configure(text="Taking a photo...", fg=C_TEXT)
+        P["ph_take"].configure(text="Taking photo...", state="disabled")
 
         def done(r):
             P = getattr(self, "_panel", None)
             if not P:
                 return
+            P["ph_take"].configure(text="\u25c9  Take Photo", state="normal")
             self._update_photo_mode()
             if isinstance(r, Exception):
                 P["photo_status"].configure(text=self.err_text(r), fg=C_BAD)
             else:
-                P["photo_status"].configure(text=f"Photo taken at {datetime.now():%I:%M:%S %p}".replace(" 0", " ")
-                                            + ". It's saved on the telescope.", fg=C_GOOD)
+                when = f"{datetime.now():%I:%M:%S %p}".lstrip("0")
+                cam = "Telephoto" if args["camera"] == "tele" else "Wide Angle"
+                P["photo_status"].configure(text=f"Photo taken at {when} ({cam}). It's saved on the telescope.",
+                                            fg=C_GOOD)
+                self.flash_photo(f"{cam}   \u00b7   {when}")
         self.run_bg(lambda: self.control.take_photo(**args), done)
 
     def do_start_timelapse(self):
@@ -1101,11 +1132,13 @@ class ControlUI:
         interval = int(P["ph_interval"].get().split()[0])
         total = 0 if P["ph_total"].get() == "Until stopped" else int(P["ph_total"].get().split()[0])
         P["photo_status"].configure(text="Starting the timelapse...", fg=C_TEXT)
+        self._update_photo_buttons(busy=True)
 
         def done(r):
             P = getattr(self, "_panel", None)
             if not P:
                 return
+            self._update_photo_buttons(busy=False)
             self._update_photo_mode()
             if isinstance(r, Exception):
                 P["photo_status"].configure(text=self.err_text(r), fg=C_BAD)
@@ -1116,9 +1149,11 @@ class ControlUI:
     def do_stop_timelapse(self):
         P = self._panel
         P["photo_status"].configure(text="Stopping the timelapse...", fg=C_TEXT)
+        P["tl_stop"].configure(state="disabled")
 
         def done(r):
             P = getattr(self, "_panel", None)
+            self._update_photo_buttons(busy=False)
             if P:
                 P["photo_status"].configure(text=self.err_text(r) if isinstance(r, Exception) else
                                             "Timelapse stopped. It's saved on the telescope.",
@@ -1129,15 +1164,22 @@ class ControlUI:
         P = getattr(self, "_panel", None)
         if not P or not self.control:
             return
+        self._update_photo_buttons()
         tl = self.control.state.get("timelapse") or {}
         if not tl.get("running"):
             return
-        el = int(tl.get("elapsed") or (time.time() - tl.get("started", time.time())))
+        P["photo_status"].configure(text="Timelapse running: " + self.timelapse_text(tl), fg=C_WARN)
+
+    @staticmethod
+    def timelapse_text(tl):
+        """'12 min 30 s  ·  about 75 shots  ·  every 10 s  ·  of 30 min'"""
+        started = tl.get("started")
+        el = int(time.time() - started) if started else int(tl.get("elapsed") or 0)
         shots = el // max(tl.get("interval") or 1, 1)
         total = tl.get("total") or 0
-        txt = (f"Timelapse running: {el // 60} min {el % 60:02d} s, about {shots} shots"
-               + (f" (of {total // 60} min)" if total else " (until you stop it)"))
-        P["photo_status"].configure(text=txt, fg=C_WARN)
+        parts = [f"{el // 60} min {el % 60:02d} s", f"about {shots} shots", f"every {tl.get('interval', '?')} s",
+                 f"of {total // 60} min" if total else "until stopped"]
+        return "   \u00b7   ".join(parts)
 
     def _refresh_shoot_options(self):
         P = self._panel
