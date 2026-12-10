@@ -644,14 +644,25 @@ class ControlUI:
         P["shoot_target"].configure(text=name)
 
     def target_from_stellarium(self):
+        """Every press asks Stellarium again what is selected right now."""
+        P = getattr(self, "_panel", None)
+        if P:
+            P["target_vis"].configure(text="Checking Stellarium for the selected object...")
+
         def got(res):
-            if isinstance(res, Exception) or not res:
-                self.info("Stellarium", "Couldn't read a selection from Stellarium.\n\nOpen Stellarium, turn on its "
-                          "Remote Control plugin (Configuration > Plugins > Remote Control > Load at startup, then "
-                          "restart Stellarium), and click an object.", kind="warn")
+            obj, why = res if isinstance(res, tuple) else (None, str(res))
+            P = getattr(self, "_panel", None)
+            if not obj:
+                if P and getattr(self, "target", None):
+                    self.set_target(self.target)          # put back what was shown
+                self.info("Stellarium", why + "\n\nStellarium setup: Configuration > Plugins > Remote Control > "
+                          "Load at startup, then in its settings turn on the server.", kind="warn")
                 return
-            self.set_target(res)
-        self.run_bg(da.stellarium_info, got)
+            self.set_target(obj)
+            if P:
+                P["target_vis"].configure(text=f"Read from Stellarium at {datetime.now():%H:%M:%S}.   "
+                                          + P["target_vis"].cget("text"))
+        self.run_bg(da.stellarium_selection, got)
 
     def do_calibrate(self):
         P = self._panel
@@ -982,15 +993,18 @@ class ControlUI:
                         if d.winfo_exists() else None)
 
         def from_st():
+            det.configure(text="Checking Stellarium for the selected object...")
+
             def got(res):
                 if not d.winfo_exists():
                     return
-                if isinstance(res, Exception) or not res:
-                    det.configure(text="No selection from Stellarium. Is it running with Remote Control on?")
+                obj, why = res if isinstance(res, tuple) else (None, str(res))
+                if not obj:
+                    det.configure(text=why)
                     return
-                fill([res])
-                show(res)
-            self.run_bg(da.stellarium_info, got)
+                fill([obj])
+                show(obj)
+            self.run_bg(da.stellarium_selection, got)
 
         def pick_planet(name, idx):
             o = {"name": name, "common": "", "kind": "Solar system", "ra": None, "dec": None, "planet_index": idx,

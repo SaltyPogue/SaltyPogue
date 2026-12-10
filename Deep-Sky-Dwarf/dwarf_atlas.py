@@ -12,6 +12,7 @@ Also: altitude and "best time tonight" from your location, with simple standard 
 """
 
 import json
+import time
 import math
 import os
 import sys
@@ -60,9 +61,13 @@ def search_builtin(text):
 
 # ---------------------------------------------------------------- Stellarium Remote Control
 
+_NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # Stellarium is on this PC
+
+
 def _get(path, params=None, timeout=1.5):
     url = STELLARIUM + path + ("?" + urllib.parse.urlencode(params) if params else "")
-    with urllib.request.urlopen(url, timeout=timeout) as r:
+    req = urllib.request.Request(url, headers={"Cache-Control": "no-cache", "Pragma": "no-cache"})
+    with _NO_PROXY.open(req, timeout=timeout) as r:
         return r.read().decode("utf-8", "replace")
 
 
@@ -109,10 +114,32 @@ def stellarium_info(name=None):
     if name:
         params["name"] = name
     try:
-        info = json.loads(_get("/api/objects/info", params, timeout=2.0))
+        info = json.loads(_get("/api/objects/info", params, timeout=4.0))
     except Exception:
         return None
-    return _object_from_info(info) if isinstance(info, dict) else None
+    if not isinstance(info, dict) or info.get("found") is False:
+        return None
+    return _object_from_info(info)
+
+
+def stellarium_selection():
+    """Ask Stellarium, right now, what is selected. Returns (target, None) or (None, reason)."""
+    try:
+        text = _get("/api/objects/info", {"format": "json"}, timeout=4.0)
+    except Exception:
+        return None, ("Couldn't reach Stellarium. Is it open, with the Remote Control plugin's server "
+                      "turned on (port 8090)?")
+    try:
+        info = json.loads(text)
+    except ValueError:
+        info = None
+    if not isinstance(info, dict) or info.get("found") is False:
+        return None, "Nothing is selected in Stellarium. Click an object there, then try again."
+    obj = _object_from_info(info)
+    if not obj:
+        return None, "Stellarium didn't give a position for the selected object."
+    obj["read_at"] = time.time()
+    return obj, None
 
 
 def stellarium_search(text, limit=15):
