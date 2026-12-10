@@ -1106,6 +1106,8 @@ class App(ControlUI):
             text, col = "Live updates  \u00b7  Full Control is on", C_GOOD
         elif isinstance(err, ds.TelescopeBusy):
             text, col = "Paused: the DWARFLAB app is connected." + (f"  Last reading {ago}." if ago else ""), C_ACCENT_HOVER
+        elif err and not when:
+            text, col = f"No answer from the telescope yet  \u00b7  trying again every {STATUS_INTERVAL} s", C_ACCENT_HOVER
         elif err:
             text, col = f"{err}." + (f"  Last reading {ago}." if ago else ""), "#ff8a8a"
         else:
@@ -1314,7 +1316,10 @@ class App(ControlUI):
             return
         st = self._telescope_state()
         p = st.get("progress")
-        if st.get("capturing"):
+        conn = getattr(self, "_connecting", None)
+        if conn and conn.get("ip") == self.current_ip:
+            main, sub = "CONNECTING TO THE TELESCOPE...", conn.get("step", "")
+        elif st.get("capturing"):
             main = "\u25cf  SHOOTING"
             if p:
                 target = (p.get("target") or st.get("tracking_target") or st.get("goto_target") or "").strip()
@@ -1333,7 +1338,10 @@ class App(ControlUI):
             self.canvas.itemconfigure(L["sub"], text=sub)
         if main:
             t = (math.sin(self._pulse_phase) + 1) / 2
-            self.canvas.itemconfigure(L["main"], fill=_blend("#6e1016", "#ff3b3b", t))
+            if main.startswith("CONNECTING"):
+                self.canvas.itemconfigure(L["main"], fill=_blend("#5a4410", "#f2c14e", t))
+            else:
+                self.canvas.itemconfigure(L["main"], fill=_blend("#6e1016", "#ff3b3b", t))
 
     def _draw_frame(self, frame):
         x0, y0, x1, y1 = self._video_area

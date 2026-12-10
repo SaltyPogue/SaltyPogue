@@ -17,8 +17,9 @@ ONE-TIME SETUP (about 5 minutes)
    - If Python isn't on the PC it installs it, then asks you to run
      BUILD_APP.bat a second time.
    - When it finishes there is a "Deep Sky Dwarf" shortcut on your Desktop.
-3. "Deep Sky Dwarf.exe" is a single file. Copy it to any Windows PC and it
-   runs with nothing else installed.
+3. The program itself is in the "App" folder. To use it on another
+   Windows PC, copy the whole "App" folder (not just the .exe); it needs
+   nothing else installed.
 If Windows says "Windows protected your PC", click More info > Run anyway.
 
 
@@ -117,10 +118,16 @@ TROUBLESHOOTING
   telescope's RTSP video first, then its HTTP JPEG stream (port 8092),
   which is what the DWARF mini telephoto uses.
 * Troubleshooting log: Deep_Sky_Dwarf_log.txt in the program's folder
-  (next to Deep Sky Dwarf.exe). It starts fresh each time you open the app.
+  (the folder with BUILD_APP.bat). It starts fresh each time you open the app.
 * Calibration / GoTo failed -> check for clouds, level the scope, wait
   until it's properly dark.
 * After driving with the D-pad, run Calibrate again before a GoTo.
+* "Failed to start embedded python interpreter" -> you are running an old
+  single-file build. Run BUILD_APP.bat again: it now builds a normal folder
+  of files (the App folder), which antivirus programs don't interrupt.
+* "The telescope isn't answering" -> the DWARFLAB phone app is usually still
+  holding it (e.g. its end-of-shoot Finish screen). Tap Finish, swipe the
+  app away, try again; if needed restart the telescope.
 * Antivirus blocks the .exe -> use RUN_WITHOUT_BUILDING.bat instead.
 
 

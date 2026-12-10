@@ -102,6 +102,13 @@ STEP_TEXT = {"set_time": "setting the clock", "set_tz": "setting the time zone",
              "sched_sync": "sending the schedule", "sched_delete": "deleting the schedule",
              "astro_af": "autofocusing", "go_live": "finishing the last shoot"}
 
+SILENT_TEXT = ("The telescope accepted the connection but isn't answering anything (the live picture can still "
+               "work while this happens).\n\n"
+               "Usually the DWARFLAB phone app is still holding it - for example its end-of-shoot "
+               "Finish screen is open. Tap Finish (or close the pop-up), then swipe the DWARFLAB app away "
+               "completely and try again.\n"
+               "If it still won't answer, turn the telescope off and on again.")
+
 # "the telescope is still busy with the last shoot" - cleared by finishing it (GO_LIVE)
 BUSY_CODES = (-11501, -11509, -10514, -10507)
 
@@ -112,11 +119,17 @@ class ControlError(Exception):
     pass
 
 
+class TelescopeSilent(ControlError):
+    """The connection opened but the telescope sent nothing back at all."""
+
+
 def program_folder():
     """The folder Deep Sky Dwarf runs from (next to the .exe, or next to this file)."""
     import sys
     if getattr(sys, "frozen", False):
-        return os.path.dirname(os.path.abspath(sys.executable))
+        here = os.path.dirname(os.path.abspath(sys.executable))
+        # the built app lives in an "App" subfolder; keep the log in the main folder above it
+        return os.path.dirname(here) if os.path.basename(here).lower() == "app" else here
     return os.path.dirname(os.path.abspath(__file__))
 
 
@@ -208,6 +221,7 @@ class ControlSession:
         self._last_progress_at = 0.0
         self._stop_seq = 0
         self._tracking_notice_at = 0.0
+        self._last_rx = 0.0               # when the telescope last sent anything
         self._capture_state_at = {}       # 15208 state -> when it last arrived
         self._needs_finish = False        # a shoot ended and hasn't been "finished" (GO_LIVE) yet
         self._finish_lock = threading.Lock()
@@ -340,6 +354,7 @@ class ControlSession:
                     pass
 
     def _dispatch(self, pkt):
+        self._last_rx = time.time()
         cmd, data = pkt["cmd"], pkt["data"]
         if True:
             self.log.write(f"<< {CMD_NAMES.get(cmd, cmd)} (cmd {cmd}, type {pkt['type']}, device {pkt.get('device_id')}, "
@@ -448,6 +463,10 @@ class ControlSession:
             except ControlError as e:
                 if not self.alive:
                     raise
+                if not self._last_rx:
+                    # not a single message back: waiting on the other steps won't help
+                    self.log.write(f"!! telescope has sent nothing since the connection opened - giving up on it")
+                    raise TelescopeSilent(SILENT_TEXT)
                 self.log.write(f"   (continuing without {name}: {e})")
         if answered == 0:
             raise ControlError("The telescope accepted the connection but didn't answer any command.\n"

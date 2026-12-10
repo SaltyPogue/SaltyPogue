@@ -5,7 +5,7 @@ cd /d "%~dp0"
 
 echo ==========================================================
 echo    Deep Sky Dwarf - one-time setup
-echo    This builds "Deep Sky Dwarf.exe" and puts a shortcut
+echo    This builds Deep Sky Dwarf (in the App folder) and puts a shortcut
 echo    on your Desktop. It takes about 2-5 minutes.
 echo ==========================================================
 echo.
@@ -26,26 +26,32 @@ if errorlevel 1 goto :fail
 echo.
 
 echo [2/3] Building the app (this is the slow part)...
-%PY% -m PyInstaller --noconfirm --clean --onefile --windowed --log-level WARN ^
+rem Built as a normal folder of files (in the "App" folder), not one packed .exe: a packed .exe
+rem unpacks itself into Temp at every start, which antivirus programs often interrupt
+rem ("Failed to start embedded python interpreter").
+taskkill /im "Deep Sky Dwarf.exe" /f >nul 2>&1
+%PY% -m PyInstaller --noconfirm --clean --onedir --windowed --log-level WARN ^
     --name "Deep Sky Dwarf" --icon app_icon.ico --add-data "app_icon.ico;." --add-data "logo.png;." --add-data "messier.json;." --add-data "deepsky_icon.png;." dwarf_viewer.py
 if errorlevel 1 goto :fail
-copy /y "dist\Deep Sky Dwarf.exe" "Deep Sky Dwarf.exe" >nul
-if errorlevel 1 goto :fail
+if exist "App" rmdir /s /q "App"
+robocopy "dist\Deep Sky Dwarf" "App" /E /NFL /NDL /NJH /NJS /NP >nul
+if errorlevel 8 goto :fail
+if not exist "App\Deep Sky Dwarf.exe" goto :fail
 rmdir /s /q build >nul 2>&1
 rmdir /s /q dist >nul 2>&1
 del /q "Deep Sky Dwarf.spec" >nul 2>&1
+del /q "Deep Sky Dwarf.exe" >nul 2>&1
 del /q "DWARF Live Viewer.exe" >nul 2>&1
 echo.
 
 echo [3/3] Adding a shortcut to your Desktop...
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$d=[Environment]::GetFolderPath('Desktop'); Remove-Item (Join-Path $d 'DWARF Live Viewer.lnk') -ErrorAction SilentlyContinue; $s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d 'Deep Sky Dwarf.lnk')); $s.TargetPath=(Join-Path (Get-Location) 'Deep Sky Dwarf.exe'); $s.WorkingDirectory=(Get-Location).Path; $s.Save()"
+  "$d=[Environment]::GetFolderPath('Desktop'); Remove-Item (Join-Path $d 'DWARF Live Viewer.lnk') -ErrorAction SilentlyContinue; $s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d 'Deep Sky Dwarf.lnk')); $s.TargetPath=(Join-Path (Get-Location) 'App\Deep Sky Dwarf.exe'); $s.WorkingDirectory=(Join-Path (Get-Location) 'App'); $s.IconLocation=(Join-Path (Get-Location) 'App\Deep Sky Dwarf.exe'); $s.Save()"
 echo.
 echo ==========================================================
 echo    Done!  Double-click "Deep Sky Dwarf" on your Desktop.
-echo    The app file is also in this folder. You can copy that
-echo    single .exe file to any other Windows PC - it needs
-echo    nothing else installed.
+echo    The program is in the "App" folder here. To use it on
+echo    another PC, copy the whole "App" folder, not just the .exe.
 echo ==========================================================
 echo.
 pause

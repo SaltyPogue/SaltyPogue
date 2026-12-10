@@ -153,7 +153,7 @@ class ControlUI:
         return m
 
     def info(self, title, message, parent=None, kind="info"):
-        d = self.dialog(title, 560, 290, parent)
+        d = self.dialog(title, 600, 290 + max(0, len(message) - 260) // 70 * 22, parent)
         color = {"info": C_TEXT, "error": C_BAD, "warn": C_WARN}[kind]
         self.lbl(d, title, 15, color, True).pack(pady=(20, 6))
         self.lbl(d, message, 11, C_TEXT, wraplength=470, justify="center").pack(padx=20, pady=4, expand=True)
@@ -295,31 +295,48 @@ class ControlUI:
 
     def _connect_control(self, ip, then=None):
         lat, lon, place, tz = self.location()
-        self.set_panel_note("Connecting to the telescope...")
+        self._connecting = {"ip": ip, "step": "Opening the connection..."}   # shown under the picture
         old_poller = self.poller
         if self.poller:
             self.poller.stop()
             self.poller = None
 
+        def step(text):
+            self._connecting = {"ip": ip, "step": text}
+
         def work():
             if old_poller is not None:
                 old_poller.join(timeout=10)      # let its last short status read finish first
             time.sleep(1.0)
-            cs = dc.ControlSession(ip, on_event=lambda k, d: self.events.put(("control", (ip, k, d))))
-            cs.open()
-            try:
-                cs.handshake(lat, lon, tz)
-                cs.enter_astro_mode()
-            except Exception:
-                cs.close()
-                raise
-            return cs
+            for attempt in (1, 2):
+                step("Opening the connection..." if attempt == 1 else
+                     "No answer yet. Trying a fresh connection (2nd try)...")
+                cs = dc.ControlSession(ip, on_event=lambda k, d: self.events.put(("control", (ip, k, d))))
+                cs.open()
+                try:
+                    step("Setting the telescope's clock and location..." + ("  (2nd try)" if attempt == 2 else ""))
+                    cs.handshake(lat, lon, tz)
+                    step("Switching to astro mode...")
+                    cs.enter_astro_mode()
+                    return cs
+                except dc.TelescopeSilent:
+                    cs.close()
+                    if attempt == 2:
+                        raise
+                    time.sleep(3)
+                except Exception:
+                    cs.close()
+                    raise
 
         def done(res):
+            self._connecting = None
+            self._update_lock_status()
             if isinstance(res, Exception):
                 self.control = None
                 self.set_panel_note("")
-                title = "Telescope is busy" if isinstance(res, ds.TelescopeBusy) else "Couldn't take control"
+                title = ("Telescope is busy" if isinstance(res, ds.TelescopeBusy) else
+                         "The telescope isn't answering" if isinstance(res, dc.TelescopeSilent) else
+                         "Couldn't take control")
                 extra = "" if isinstance(res, ds.TelescopeBusy) else \
                     f"\n\nA log of what happened was saved to:\n{dc.log_path()}"
                 self.info(title, self.err_text(res) + extra, kind="warn")
@@ -386,8 +403,9 @@ class ControlUI:
                                                  f"{p['stacked']} stacked", fg=C_WARN)
             elif data.get("capturing"):
                 P["shoot_status"].configure(text="Shooting...", fg=C_WARN)
-            elif kind == "capture":
-                P["shoot_status"].configure(text="Shoot finished or stopped.", fg=C_GOOD)
+            elif kind == "capture" and not getattr(self, "_stopping_shoot", False) and \
+                    not P["shoot_status"].cget("text").startswith("Shoot stopped and saved"):
+                P["shoot_status"].configure(text="Shoot finished. It's saved on the telescope.", fg=C_GOOD)
 
     # ------------------------------------------------------------------ control panel (right side of viewer)
 
@@ -867,10 +885,12 @@ class ControlUI:
 
     def do_stop_shoot(self):
         P = self._panel
+        self._stopping_shoot = True
         P["shoot_status"].configure(text="Stopping the shoot and saving the stacked image... (up to a minute)",
                                     fg=C_TEXT)
 
         def done(r):
+            self._stopping_shoot = False
             P = getattr(self, "_panel", None)
             if not P:
                 return
