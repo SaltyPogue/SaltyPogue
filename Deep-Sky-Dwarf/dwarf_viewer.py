@@ -84,6 +84,7 @@ C_GOOD = "#7ddc8a"
 C_WARN_TXT = "#f2c14e"
 
 FONT = "Segoe UI"
+STARTUP_DELAY = 15         # seconds the start-up screen waits (lets antivirus finish its check)
 STATUS_INTERVAL = 30        # seconds between short status reads
 SIDE_W = 330                # width of the control panel
 
@@ -1387,8 +1388,64 @@ def main():
         except Exception:
             pass
     root = tk.Tk()
-    App(root)
+    root.withdraw()                     # main window stays hidden during the start-up pause
+    show_startup_screen(root, STARTUP_DELAY, lambda: (root.deiconify(), App(root)))
     root.mainloop()
+
+
+def show_startup_screen(root, seconds, then):
+    """Small space-themed start-up window with a countdown. Gives antivirus software time to finish
+    checking the program before it starts using the network."""
+    w, h = 520, 330
+    sp = tk.Toplevel(root)
+    sp.overrideredirect(True)           # no title bar: a splash screen
+    sp.configure(bg="black")
+    x = (sp.winfo_screenwidth() - w) // 2
+    y = (sp.winfo_screenheight() - h) // 2
+    sp.geometry(f"{w}x{h}+{x}+{y}")
+    try:
+        sp.iconbitmap(resource_path("app_icon.ico"))
+    except Exception:
+        pass
+    cv = tk.Canvas(sp, width=w, height=h, highlightthickness=1, highlightbackground="#2a3b66", bd=0, bg="#03040a")
+    cv.pack(fill="both", expand=True)
+    keep = []
+    try:
+        bg = ImageTk.PhotoImage(make_space_background(w, h))
+        keep.append(bg)
+        cv.create_image(0, 0, anchor="nw", image=bg)
+    except Exception:
+        pass
+    try:
+        logo = Image.open(resource_path("logo.png")).convert("RGBA")
+        logo.thumbnail((240, 120), Image.LANCZOS)
+        lp = ImageTk.PhotoImage(logo)
+        keep.append(lp)
+        cv.create_image(w / 2, 82, image=lp)
+    except Exception:
+        pass
+    cv.create_text(w / 2, 168, text=APP_NAME, fill=C_TEXT, font=(FONT, 22, "bold"))
+    cv.create_text(w / 2, 202, text="Getting ready... giving your antivirus a moment to check the program.",
+                   fill=C_DIM, font=(FONT, 10))
+    count = cv.create_text(w / 2, 238, text="", fill=C_ACCENT_HOVER, font=(FONT, 16, "bold"))
+    x0, x1, yb = 60, w - 60, 272
+    cv.create_rectangle(x0, yb, x1, yb + 10, fill="#1a2747", outline="")
+    bar = cv.create_rectangle(x0, yb, x0, yb + 10, fill=C_ACCENT, outline="")
+    cv.create_text(w / 2, h - 18, text=COPYRIGHT, fill=C_DIM, font=(FONT, 8))
+    sp._keep = keep
+    start = time.time()
+
+    def tick():
+        elapsed = time.time() - start
+        left = max(0.0, seconds - elapsed)
+        cv.itemconfigure(count, text=f"Opening in {int(left + 0.999)} s")
+        cv.coords(bar, x0, yb, x0 + (x1 - x0) * min(1.0, elapsed / max(seconds, 0.1)), yb + 10)
+        if left <= 0:
+            sp.destroy()
+            then()
+        else:
+            root.after(100, tick)
+    tick()
 
 
 if __name__ == "__main__":
