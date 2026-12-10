@@ -1019,7 +1019,7 @@ class App(ControlUI):
             entry["data"] = result
             entry["time"] = when
             if result.get("progress"):
-                entry["progress"] = result["progress"]
+                entry["progress"] = dst.merge_progress(entry.get("progress"), result["progress"])
             elif not result.get("capturing"):
                 entry["progress"] = None
         if self._sensors and self._sensors["ip"] == ip:

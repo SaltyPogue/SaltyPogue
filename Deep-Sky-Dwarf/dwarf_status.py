@@ -90,12 +90,45 @@ def decode_state_info(data):
 
 
 def decode_progress(data, cmd):
+    """One progress message. The telescope sends three kinds (field 2, update_type):
+    0 = only the frame count is new, 1 = only the stacked count is new, 2 = both.
+    A count that isn't part of the update is left out of the message, so it must not be read as 0."""
     f = _parse(data)
+    ut = _int(f, 2, bits=32)
     return {
-        "total": _int(f, 1, bits=32), "update_type": _int(f, 2, bits=32),
+        "total": _int(f, 1, bits=32), "update_type": ut,
         "current": _int(f, 3, bits=32), "stacked": _int(f, 4, bits=32),
+        "has_current": ut in (0, 2), "has_stacked": ut in (1, 2) or 4 in f,
         "target": _str(f, 7), "kind": PROGRESS_CMDS.get(cmd, ""), "at": time.time(),
     }
+
+
+def merge_progress(old, new):
+    """Fold one progress message into what we already know about the shoot."""
+    same_shoot = bool(old) and old.get("kind") == new.get("kind") and (
+        not new.get("target") or not old.get("target") or new["target"] == old["target"])
+    if same_shoot and new.get("has_current") and 0 < new["current"] < old.get("current", 0):
+        same_shoot = False        # the frame count started over: a new shoot of the same target
+    if not same_shoot:
+        out = dict(new)
+        if not new.get("has_current"):
+            out["current"] = 0
+        if not new.get("has_stacked"):
+            out["stacked"] = 0
+        return out
+    out = dict(old)
+    out["at"] = new["at"]
+    out["update_type"] = new.get("update_type", 0)
+    if new.get("total"):
+        out["total"] = new["total"]
+    if new.get("target"):
+        out["target"] = new["target"]
+    # a count never drops back to 0 in the middle of a shoot; a 0 here means the message didn't carry it
+    if new.get("has_current") and (new["current"] or not old.get("current")):
+        out["current"] = new["current"]
+    if new.get("has_stacked") and (new["stacked"] or not old.get("stacked")):
+        out["stacked"] = new["stacked"]
+    return out
 
 
 def fetch_status(ip, listen=2.0, capture_listen=7.0, timeout=6.0):
@@ -149,7 +182,7 @@ def fetch_status(ip, listen=2.0, capture_listen=7.0, timeout=6.0):
                     if _int(tf, 1, bits=32) == 0 and _plausible_temp(_int(tf, 2, bits=32)):
                         status["temp_c"] = _int(tf, 2, bits=32)
                 elif cmd in PROGRESS_CMDS:
-                    status["progress"] = decode_progress(data, cmd)
+                    status["progress"] = merge_progress(status.get("progress"), decode_progress(data, cmd))
                     status["capturing"] = True
                     if got_state:
                         deadline = min(deadline, time.monotonic() + 0.3)

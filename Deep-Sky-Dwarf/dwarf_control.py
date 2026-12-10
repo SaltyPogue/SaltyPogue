@@ -363,7 +363,11 @@ class ControlSession:
                 self.state["temp_c"] = t
                 changed = "status"
         elif cmd in dst.PROGRESS_CMDS:
-            self.state["progress"] = dst.decode_progress(data, cmd)
+            new = dst.decode_progress(data, cmd)
+            self.state["progress"] = pr = dst.merge_progress(self.state.get("progress"), new)
+            self.log.write(f"   progress type {new['update_type']}: sent frames {new['current']} / {new['total']}, "
+                           f"stacked {new['stacked']}  ->  showing {pr['current']} of {pr['total']}, "
+                           f"{pr['stacked']} stacked")
             self.state["capturing"] = True
             self._last_progress_at = time.time()
             changed = "status"
