@@ -514,6 +514,15 @@ class ControlUI:
             P["cal_status"].configure(text=text, fg=C_GOOD if st == "stopped" else C_TEXT)
         if kind in ("tracking", "goto", "status", "capture"):
             self.update_tracking_panel()
+        if kind == "mode":
+            self._update_photo_mode()
+        if kind == "timelapse":
+            tl = data.get("timelapse") or {}
+            P_ = getattr(self, "_panel", None)
+            if tl.get("running"):
+                self._show_timelapse_status()
+            elif P_ and P_["photo_status"].cget("text").startswith("Timelapse running"):
+                P_["photo_status"].configure(text="Timelapse finished. It's saved on the telescope.", fg=C_GOOD)
         if kind == "goto":
             st = data.get("goto", "")
             text = {"running": "Moving to the target...", "plate solving": "Fine-tuning position (recognising stars)...",
@@ -533,7 +542,7 @@ class ControlUI:
 
     # ------------------------------------------------------------------ control panel (right side of viewer)
 
-    TABS = ("Status", "Drive", "GoTo", "Shoot")
+    TABS = ("Status", "Drive", "GoTo", "Shoot", "Photo")
 
     def build_panel(self, ip):
         P = {"ip": ip, "tab": "Status"}
@@ -568,7 +577,8 @@ class ControlUI:
                        "the telescope.", 10, C_DIM, justify="center").pack(pady=4)
         self.btn(lock, "Turn on Full Control", lambda: self.set_mode("full"), "accent", 11).pack(pady=14)
         P["lock"] = lock
-        P["frames"] = {"Drive": self._drive_frame(P), "GoTo": self._goto_frame(P), "Shoot": self._shoot_frame(P)}
+        P["frames"] = {"Drive": self._drive_frame(P), "GoTo": self._goto_frame(P), "Shoot": self._shoot_frame(P),
+                       "Photo": self._photo_frame(P)}
         P["win"] = {}
         for name, fr in list(P["frames"].items()) + [("lock", lock)]:
             item = cv.create_window(0, 0, window=fr, anchor="nw", state="hidden")
@@ -636,6 +646,8 @@ class ControlUI:
             self.canvas.itemconfigure(item, state="normal" if visible else "hidden")
         if tab == "Shoot" and full:
             self._refresh_shoot_options()
+        if tab == "Photo" and full:
+            self._refresh_photo_options()
 
     # ----- Drive tab (virtual D-pad)
 
@@ -942,7 +954,8 @@ class ControlUI:
         self.lbl(grid, "Gain", 10, C_TEXT).grid(row=1, column=0, sticky="w", pady=3)
         self.option(grid, P["gain_var"], [str(g) for g in dc.GAINS], 8).grid(row=1, column=1, sticky="w", padx=6)
         self.lbl(grid, "Filter", 10, C_TEXT).grid(row=2, column=0, sticky="w", pady=3)
-        self.option(grid, P["filter_var"], [x[2] for x in dc.FILTERS], 14).grid(row=2, column=1, sticky="w", padx=6)
+        P["filter_menu_holder"] = tk.Frame(grid, bg=C_PANEL)
+        P["filter_menu_holder"].grid(row=2, column=1, sticky="w", padx=6)
         self.lbl(grid, "Frames", 10, C_TEXT).grid(row=3, column=0, sticky="w", pady=3)
         sp = tk.Spinbox(grid, from_=1, to=9999, textvariable=P["frames_var"], width=8, font=(FONT, 11), bg=C_FIELD,
                         fg=C_TEXT, buttonbackground=C_BTN, relief="flat", insertbackground=C_TEXT)
@@ -960,6 +973,172 @@ class ControlUI:
         P["shoot_status"].pack(pady=4, **pad)
         return f
 
+    # ----- Photo tab (General mode: photos and timelapses)
+
+    def _photo_frame(self, P):
+        f = tk.Frame(self.canvas, bg=C_PANEL)
+        pad = {"padx": 14, "anchor": "w"}
+        self.lbl(f, "GENERAL MODE", 10, C_DIM, True).pack(pady=(10, 0), **pad)
+        P["photo_mode"] = self.lbl(f, "", 11, C_ACCENT_HOVER, True, wraplength=290, justify="left")
+        P["photo_mode"].pack(**pad)
+        self.lbl(f, "Photos and timelapses (daytime, landscapes, the Moon). GoTo, Calibrate and deep-sky shoots "
+                    "switch the telescope back to astro mode by themselves.", 9, C_DIM, wraplength=290,
+                 justify="left").pack(pady=(2, 6), **pad)
+        g = tk.Frame(f, bg=C_PANEL)
+        g.pack(**pad)
+        P["ph_cam"] = tk.StringVar(value="Telephoto")
+        P["ph_exp"] = tk.StringVar(value="Auto")
+        P["ph_gain"] = tk.StringVar(value="Auto")
+        P["ph_filter"] = tk.StringVar(value="")
+        P["ph_interval"] = tk.StringVar(value="5 s")
+        P["ph_total"] = tk.StringVar(value="Until stopped")
+        cam = self.option(g, P["ph_cam"], ["Telephoto", "Wide Angle"], 11)
+        self.lbl(g, "Camera", 10, C_TEXT).grid(row=0, column=0, sticky="w", pady=2)
+        cam.grid(row=0, column=1, sticky="w", padx=6)
+        self.lbl(g, "Exposure", 10, C_TEXT).grid(row=1, column=0, sticky="w", pady=2)
+        P["ph_exp_w"] = self.option(g, P["ph_exp"], ["Auto"] + [n for n, _ in dc.PHOTO_EXPOSURES], 8)
+        P["ph_exp_w"].grid(row=1, column=1, sticky="w", padx=6)
+        self.lbl(g, "Gain", 10, C_TEXT).grid(row=2, column=0, sticky="w", pady=2)
+        P["ph_gain_w"] = self.option(g, P["ph_gain"], ["Auto"] + [str(x) for x in dc.PHOTO_GAINS], 8)
+        P["ph_gain_w"].grid(row=2, column=1, sticky="w", padx=6)
+        self.lbl(g, "Filter", 10, C_TEXT).grid(row=3, column=0, sticky="w", pady=2)
+        P["ph_filter_holder"] = tk.Frame(g, bg=C_PANEL)
+        P["ph_filter_holder"].grid(row=3, column=1, sticky="w", padx=6)
+        P["ph_wide_note"] = self.lbl(f, "", 9, C_DIM, wraplength=290, justify="left")
+        P["ph_wide_note"].pack(**pad)
+        P["ph_cam"].trace_add("write", lambda *a: self._photo_camera_changed())
+        row = tk.Frame(f, bg=C_PANEL)
+        row.pack(pady=(6, 8), **pad)
+        self.btn(row, "Take Photo", self.do_take_photo, "accent", 11).pack(side="left")
+        self.lbl(f, "TIMELAPSE", 10, C_DIM, True).pack(pady=(4, 0), **pad)
+        tg = tk.Frame(f, bg=C_PANEL)
+        tg.pack(**pad)
+        self.lbl(tg, "Every", 10, C_TEXT).grid(row=0, column=0, sticky="w", pady=2)
+        self.option(tg, P["ph_interval"], [f"{x} s" for x in dc.TIMELAPSE_INTERVALS], 6).grid(row=0, column=1,
+                                                                                              sticky="w", padx=6)
+        self.lbl(tg, "For", 10, C_TEXT).grid(row=1, column=0, sticky="w", pady=2)
+        self.option(tg, P["ph_total"], ["Until stopped"] + [f"{x} min" for x in dc.TIMELAPSE_TOTALS if x], 12) \
+            .grid(row=1, column=1, sticky="w", padx=6)
+        trow = tk.Frame(f, bg=C_PANEL)
+        trow.pack(pady=6, **pad)
+        self.btn(trow, "Start Timelapse", self.do_start_timelapse, "accent", 10).pack(side="left")
+        self.btn(trow, "Stop", self.do_stop_timelapse, size=10).pack(side="left", padx=6)
+        P["photo_status"] = self.lbl(f, "Photos and timelapses are saved on the telescope (see Gallery / the "
+                                        "DWARFLAB app).", 9, C_DIM, wraplength=290, justify="left")
+        P["photo_status"].pack(pady=4, **pad)
+        return f
+
+    def _refresh_photo_options(self):
+        P = self._panel
+        model = self.control.model if self.control else "dwarf3"
+        fh = P["ph_filter_holder"]
+        if getattr(fh, "_model", None) != model:
+            for w in fh.winfo_children():
+                w.destroy()
+            fh._model = model
+            names = [x[2] for x in dc.filters_for(model)]
+            P["ph_filter"].set(names[0])
+            self.option(fh, P["ph_filter"], names, 14).pack()
+        self._photo_camera_changed()
+        self._update_photo_mode()
+
+    def _photo_camera_changed(self):
+        P = getattr(self, "_panel", None)
+        if not P or "ph_cam" not in P:
+            return
+        wide = P["ph_cam"].get() == "Wide Angle"
+        for w in [P["ph_exp_w"], P["ph_gain_w"]] + list(P["ph_filter_holder"].winfo_children()):
+            w.configure(state="disabled" if wide else "normal")
+        P["ph_wide_note"].configure(text="Wide Angle uses automatic exposure and gain." if wide else "")
+        lens = "wide" if wide else "tele"
+        if getattr(self, "lens", None) != lens and getattr(self, "_lens_buttons", None):
+            self.switch_lens(lens)          # show the camera you're about to use
+
+    def _update_photo_mode(self):
+        P = getattr(self, "_panel", None)
+        if not P or "photo_mode" not in P:
+            return
+        st = self.control.state if self.control and self.in_control(P["ip"]) else {}
+        mode = st.get("shooting_mode")
+        P["photo_mode"].configure(text="The telescope is in General mode" if mode == "general" else
+                                  "The telescope is in astro mode - it switches to General mode when you take a "
+                                  "photo or start a timelapse")
+
+    def _photo_args(self):
+        P = self._panel
+        cam = "wide" if P["ph_cam"].get() == "Wide Angle" else "tele"
+        fname = P["ph_filter"].get()
+        fidx = next((x[1] for x in dc.FILTERS_DWARF3 if x[2] == fname), None)
+        return dict(camera=cam, exposure=P["ph_exp"].get(), gain=P["ph_gain"].get(),
+                    filter_index=fidx if cam == "tele" else None)
+
+    def do_take_photo(self):
+        P = self._panel
+        if self.control.state.get("capturing"):
+            P["photo_status"].configure(text="A deep-sky shoot is running. Stop it on the Shoot tab first.", fg=C_BAD)
+            return
+        args = self._photo_args()
+        P["photo_status"].configure(text="Taking a photo...", fg=C_TEXT)
+
+        def done(r):
+            P = getattr(self, "_panel", None)
+            if not P:
+                return
+            self._update_photo_mode()
+            if isinstance(r, Exception):
+                P["photo_status"].configure(text=self.err_text(r), fg=C_BAD)
+            else:
+                P["photo_status"].configure(text=f"Photo taken at {datetime.now():%I:%M:%S %p}".replace(" 0", " ")
+                                            + ". It's saved on the telescope.", fg=C_GOOD)
+        self.run_bg(lambda: self.control.take_photo(**args), done)
+
+    def do_start_timelapse(self):
+        P = self._panel
+        if self.control.state.get("capturing"):
+            P["photo_status"].configure(text="A deep-sky shoot is running. Stop it on the Shoot tab first.", fg=C_BAD)
+            return
+        args = self._photo_args()
+        interval = int(P["ph_interval"].get().split()[0])
+        total = 0 if P["ph_total"].get() == "Until stopped" else int(P["ph_total"].get().split()[0])
+        P["photo_status"].configure(text="Starting the timelapse...", fg=C_TEXT)
+
+        def done(r):
+            P = getattr(self, "_panel", None)
+            if not P:
+                return
+            self._update_photo_mode()
+            if isinstance(r, Exception):
+                P["photo_status"].configure(text=self.err_text(r), fg=C_BAD)
+            else:
+                self._show_timelapse_status()
+        self.run_bg(lambda: self.control.start_timelapse(interval_s=interval, total_min=total, **args), done)
+
+    def do_stop_timelapse(self):
+        P = self._panel
+        P["photo_status"].configure(text="Stopping the timelapse...", fg=C_TEXT)
+
+        def done(r):
+            P = getattr(self, "_panel", None)
+            if P:
+                P["photo_status"].configure(text=self.err_text(r) if isinstance(r, Exception) else
+                                            "Timelapse stopped. It's saved on the telescope.",
+                                            fg=C_BAD if isinstance(r, Exception) else C_GOOD)
+        self.run_bg(self.control.stop_timelapse, done)
+
+    def _show_timelapse_status(self):
+        P = getattr(self, "_panel", None)
+        if not P or not self.control:
+            return
+        tl = self.control.state.get("timelapse") or {}
+        if not tl.get("running"):
+            return
+        el = int(tl.get("elapsed") or (time.time() - tl.get("started", time.time())))
+        shots = el // max(tl.get("interval") or 1, 1)
+        total = tl.get("total") or 0
+        txt = (f"Timelapse running: {el // 60} min {el % 60:02d} s, about {shots} shots"
+               + (f" (of {total // 60} min)" if total else " (until you stop it)"))
+        P["photo_status"].configure(text=txt, fg=C_WARN)
+
     def _refresh_shoot_options(self):
         P = self._panel
         holder = P["exp_menu_holder"]
@@ -970,6 +1149,13 @@ class ControlUI:
             w.destroy()
         holder._model = model
         self.option(holder, P["exp_var"], [n for n, _ in dc.exposures_for(model)], 8).pack()
+        fh = P["filter_menu_holder"]
+        for w in fh.winfo_children():
+            w.destroy()
+        names = [x[2] for x in dc.filters_for(model)]
+        if P["filter_var"].get() not in names:
+            P["filter_var"].set(dc.FILTERS[0][2])
+        self.option(fh, P["filter_var"], names, 14).pack()
         self._update_estimate()
 
     def _update_estimate(self):
@@ -991,7 +1177,7 @@ class ControlUI:
         except Exception:
             P["shoot_status"].configure(text="Frames must be a whole number above 0.", fg=C_BAD)
             return
-        fidx = next(x[1] for x in dc.FILTERS if x[2] == P["filter_var"].get())
+        fidx = next(x[1] for x in dc.FILTERS_DWARF3 if x[2] == P["filter_var"].get())
         exp, gain = P["exp_var"].get(), int(P["gain_var"].get())
         P["shoot_status"].configure(text="Setting up the camera...", fg=C_TEXT)
 
@@ -1280,12 +1466,24 @@ class ControlUI:
                 ("Start", start_e), ("End", end_e),
                 ("Exposure (s)", self.option(g, exp_v, [n for n, _ in dc.exposures_for("mini")], 8)),
                 ("Gain", self.option(g, gain_v, [str(x) for x in dc.GAINS], 8)),
-                ("Filter", self.option(g, filt_v, [x[2] for x in dc.FILTERS], 14)),
+                ("Filter", tk.Frame(g, bg=C_PANEL)),
                 ("Frames", frames_sb))
         for r, (lab, w) in enumerate(rows):
             self.lbl(g, lab, 10, C_TEXT).grid(row=r, column=0, sticky="w", pady=4)
             w.grid(row=r, column=1, sticky="w", padx=8, pady=4)
         self.lbl(g, "e.g. 9:30 PM", 9, C_DIM).grid(row=2, column=2, sticky="w")
+        filt_holder = [w for lab, w in rows if lab == "Filter"][0]
+        cur_model = lambda: model_of() if plan_mode else self.control.model
+
+        def build_filter_menu(*_):
+            for w in filt_holder.winfo_children():
+                w.destroy()
+            names = [x[2] for x in dc.filters_for(cur_model())]
+            if filt_v.get() not in names:
+                filt_v.set(dc.FILTERS[0][2])
+            self.option(filt_holder, filt_v, names, 14).pack()
+        build_filter_menu()
+        model_v.trace_add("write", build_filter_menu)
         frames_note = self.lbl(g, "", 9, C_DIM, wraplength=120, justify="left")
         frames_note.grid(row=len(rows) - 1, column=2, sticky="w")
         tr = tk.Frame(right, bg=C_PANEL)
@@ -1353,7 +1551,7 @@ class ControlUI:
                 e_.insert(0, v)
             exp_v.set(t["exposure"])
             gain_v.set(str(t["gain"]))
-            filt_v.set(next(x[2] for x in dc.FILTERS if x[1] == t["filter_index"]))
+            filt_v.set(next((x[2] for x in dc.FILTERS_DWARF3 if x[1] == t["filter_index"]), dc.FILTERS[0][2]))
             frames_v.set(str(t["frames"]))
             t_msg.configure(text="")
             recalc()
@@ -1379,7 +1577,7 @@ class ControlUI:
                 return False
             t.update(name=tname_e.get().strip() or t["name"],
                      start=start, end=end, exposure=exp_v.get(), gain=int(gain_v.get()), frames=frames,
-                     filter_index=next(x[1] for x in dc.FILTERS if x[2] == filt_v.get()))
+                     filter_index=next(x[1] for x in dc.FILTERS_DWARF3 if x[2] == filt_v.get()))
             redraw(t)
             t_msg.configure(text="Updated.", fg=C_GOOD)
             return True

@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.13
+DEEP SKY DWARF  2.14
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -94,6 +94,16 @@ FULL CONTROL
              Slow / Medium / Fast. Arrow keys work too.
    GoTo    - 1 Calibrate (once per setup)  2 Choose a target  3 GoTo
    Shoot   - exposure, gain, filter, number of frames, Start / Stop
+             Filters: DWARF 3 = VIS / Astro / Duo-Band;
+                      DWARF mini = Astro / Duo-Band (its Dark filter is
+                      only used for dark frames, as in the DWARFLAB app)
+   Photo   - GENERAL MODE: photos and timelapses (daytime, landscapes,
+             the Moon). Camera (Telephoto / Wide Angle), exposure and
+             gain (Auto or set), filter, Take Photo. Timelapse: every
+             1-60 s, for 2-300 min or until stopped; Start / Stop.
+             The telescope switches to General mode when you use this
+             tab, and back to astro mode by itself for GoTo, Calibrate,
+             Auto Focus and deep-sky shoots. Wide Angle is always auto.
 
 
 ATLAS (choosing targets)

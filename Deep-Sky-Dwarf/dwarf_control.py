@@ -58,6 +58,27 @@ EXPOSURES = [("1", 120), ("2", 129), ("4", 138), ("5", 141), ("8", 147), ("10", 
 EXPOSURES_MINI_EXTRA = [("180", 168)]
 GAINS = list(range(40, 241, 10))           # astro gain range (displayed value)
 FILTERS = [("Astro Filter", 1, "Astro (broadband)"), ("Duo-Band Filter", 2, "Duo-band (nebula)")]
+# DWARF 3 also has a VIS (daylight) filter in slot 0. The mini's slot 0 is its Dark filter, which the
+# official app only uses inside "Take Dark", so it isn't offered here.
+FILTERS_DWARF3 = [("VIS Filter", 0, "VIS (daylight)")] + FILTERS
+
+
+def filters_for(model):
+    return FILTERS_DWARF3 if model == "dwarf3" else FILTERS
+
+
+# General (photo) mode, telephoto. Exposure = index in the DWARF exposure table, gain = shown value.
+PHOTO_EXPOSURES = [("1/10000", 0), ("1/8000", 3), ("1/6400", 6), ("1/5000", 9), ("1/4000", 12), ("1/3200", 15),
+                   ("1/2500", 18), ("1/2000", 21), ("1/1600", 24), ("1/1250", 27), ("1/1000", 30), ("1/800", 33),
+                   ("1/640", 36), ("1/500", 39), ("1/400", 42), ("1/320", 45), ("1/250", 48), ("1/200", 51),
+                   ("1/160", 54), ("1/125", 57), ("1/100", 60), ("1/80", 63), ("1/60", 66), ("1/50", 69),
+                   ("1/40", 72), ("1/30", 75), ("1/25", 78), ("1/20", 81), ("1/15", 84), ("1/13", 87), ("1/10", 90),
+                   ("1/8", 93), ("1/6", 96), ("1/5", 99), ("1/4", 102), ("1/3", 105), ("0.4", 108), ("0.5", 111),
+                   ("0.6", 114), ("0.8", 117), ("1", 120), ("1.3", 123), ("1.6", 126), ("2", 129), ("2.5", 132),
+                   ("3.2", 135), ("4", 138), ("5", 141), ("6", 144), ("8", 147), ("10", 150), ("13", 153), ("15", 156)]
+PHOTO_GAINS = list(range(0, 241, 10))
+TIMELAPSE_INTERVALS = [1, 2, 3, 4, 5, 8, 10, 15, 20, 25, 30, 60]                  # seconds between shots
+TIMELAPSE_TOTALS = [0, 2, 5, 8, 10, 20, 30, 40, 50, 60, 120, 180, 240, 300]      # minutes (0 = until stopped)
 PLANETS = [("Moon", 8), ("Mercury", 1), ("Venus", 2), ("Mars", 3), ("Jupiter", 4), ("Saturn", 5),
            ("Uranus", 6), ("Neptune", 7)]
 
@@ -75,6 +96,13 @@ P_ASTRO_EXPOSURE = 0x0201000000000001
 P_ASTRO_GAIN = 0x0201000000000002
 P_ASTRO_IR_FILTER = 0x020100000000000D
 P_ASTRO_STACK_COUNT = 0x0202000000000010
+# general (photo) mode - from network captures of the official app (dwarf_python_api, MIGRATION_V3.md)
+P_PHOTO_EXPOSURE = 0x0101000000000001     # tele; mode 0 = auto, 1 = manual
+P_PHOTO_GAIN = 0x0101000000000002
+P_TIMELAPSE_INTERVAL = 0x0102F00000000019  # seconds
+P_TIMELAPSE_TOTAL = 0x0102F0000000001A     # seconds, 0 = until stopped
+MODE_DEEP_SKY, MODE_GENERAL = 2, 1
+TECH_STACKING, TECH_PHOTO, TECH_TIMELAPSE = 2, 1, 5
 
 # commands: (module, cmd)
 C = {
@@ -90,6 +118,10 @@ C = {
     "switch_mode": (14, 16402), "switch_tech": (14, 16403), "enter_camera": (14, 16404),
     "get_state": (14, 16405),
     "set_exposure": (15, 16700), "set_gain": (15, 16701), "set_int_param": (15, 16703),
+    "set_ircut": (1, 10031),
+    "photo_tele": (1, 10002), "photo_wide": (2, 12022),
+    "timelapse_start_tele": (1, 10033), "timelapse_stop_tele": (1, 10034),
+    "timelapse_start_wide": (2, 12025), "timelapse_stop_wide": (2, 12026),
 }
 # where each reply keeps its result code (default: field 1)
 CODE_FIELD = {16405: 7, 16102: 2, 16100: 3, 16108: 2, 16101: 2}
@@ -158,7 +190,8 @@ def log_path():
 
 
 CMD_NAMES = {v[1]: k for k, v in C.items()}
-CMD_NAMES.update({15200: "notify tele/wide matching", 15201: "notify battery", 15202: "notify charging", 15203: "notify storage",
+CMD_NAMES.update({15273: "notify photo state", 15276: "notify timelapse state", 15287: "notify timelapse progress",
+                  15200: "notify tele/wide matching", 15201: "notify battery", 15202: "notify charging", 15203: "notify storage",
                   15208: "notify capture state", 15209: "notify progress", 15210: "notify calibration",
                   15211: "notify goto", 15212: "notify tracking", 15243: "notify temperature",
                   15234: "notify stream type", 15255: "notify exposure countdown",
@@ -222,6 +255,7 @@ class ControlSession:
         self._stop_seq = 0
         self._tracking_notice_at = 0.0
         self._last_rx = 0.0               # when the telescope last sent anything
+        self._notice_at = {}              # notice cmd -> when it last arrived
         self._capture_state_at = {}       # 15208 state -> when it last arrived
         self._needs_finish = False        # a shoot ended and hasn't been "finished" (GO_LIVE) yet
         self._finish_lock = threading.Lock()
@@ -397,6 +431,23 @@ class ControlSession:
             self.state["capturing"] = True
             self._last_progress_at = time.time()
             changed = "status"
+        elif cmd in (15273, 15276):
+            st = _int(f, 1, bits=32)                       # 1 = running, 0 (left out) = finished
+            self._notice_at[cmd] = time.time()
+            if cmd == 15273:
+                self.state["photo_busy"] = st == 1
+                self.log.write(f"   photo: {'taking' if st == 1 else 'done'}")
+                self.on_event("photo", dict(self.state))
+            else:
+                tl = self.state.setdefault("timelapse", {})
+                tl["running"] = st == 1
+                self.log.write(f"   timelapse: {'running' if st == 1 else 'stopped'}")
+                self.on_event("timelapse", dict(self.state))
+        elif cmd in (15287, 15205, 15226):
+            tl = self.state.setdefault("timelapse", {})
+            tl.update(interval=_int(f, 1, bits=32) or tl.get("interval", 0),
+                      elapsed=_int(f, 3, bits=32) or _int(f, 2, bits=32))
+            self.on_event("timelapse", dict(self.state))
         elif cmd == 15208:
             st = _int(f, 1, bits=32)
             self.log.write(f"   capture state: {ASTRO_STATE.get(st, st)}")
@@ -479,16 +530,133 @@ class ControlSession:
                                "Close the DWARFLAB app on your phone completely, wait 10 seconds, and try again.")
 
     def enter_astro_mode(self):
-        self.ok("switch_mode", f_int(1, 2), what="Switching to astro mode")
+        self.ok("switch_mode", f_int(1, MODE_DEEP_SKY), what="Switching to astro mode")
         self.ok("enter_camera", what="Starting the camera")
-        self.ok("switch_tech", f_int(1, 2), what="Selecting deep-sky stacking")
+        self.ok("switch_tech", f_int(1, TECH_STACKING), what="Selecting deep-sky stacking")
         try:
             self.request("preview_quality", f_int(1, 1), timeout=4)
         except ControlError:
             pass
         self.state["astro_mode"] = True
+        self.state["shooting_mode"] = "astro"
+        self.on_event("mode", dict(self.state))
+
+    def ensure_astro(self):
+        """GoTo, calibration, astro autofocus and deep-sky shoots need astro mode: switch back if needed."""
+        if self.state.get("shooting_mode") != "astro":
+            self.log.write("   switching back to astro mode")
+            self.enter_astro_mode()
+
+    def enter_general_mode(self, tech=TECH_PHOTO):
+        """General (photo) mode, as the official app does it: mode 1, open the camera, then the technique
+        (1 = photo, 5 = timelapse). The technique is chosen again before each kind of shot."""
+        if self.state.get("shooting_mode") != "general":
+            self.finish_session()
+            self.ok("switch_mode", f_int(1, MODE_GENERAL), what="Switching to General mode")
+            self.ok("enter_camera", what="Starting the camera")
+            self.state["shooting_mode"] = "general"
+            self.state["astro_mode"] = False
+            self.state["tracking"] = False
+            self.state["general_tech"] = None
+        if self.state.get("general_tech") != tech:
+            self.ok("switch_tech", f_int(1, tech), what="Choosing photo or timelapse")
+            self.state["general_tech"] = tech
+        self.on_event("mode", dict(self.state))
+
+    def set_photo_settings(self, exposure="Auto", gain="Auto", filter_index=None):
+        """Telephoto exposure / gain / filter for General mode. 'Auto' lets the camera decide."""
+        if exposure == "Auto":
+            self.ok("set_exposure", f_int(1, P_PHOTO_EXPOSURE), what="Setting auto exposure")
+        else:
+            idx = dict(PHOTO_EXPOSURES).get(str(exposure))
+            if idx is None:
+                raise ControlError(f"{exposure} s isn't a photo exposure this telescope offers.")
+            self.ok("set_exposure", f_int(1, P_PHOTO_EXPOSURE) + f_int(2, 1) + f_int(3, idx), what="Setting exposure")
+        if gain == "Auto":
+            self.ok("set_gain", f_int(1, P_PHOTO_GAIN), what="Setting auto gain")
+        else:
+            self.ok("set_gain", f_int(1, P_PHOTO_GAIN) + f_int(2, 1) + f_int(3, int(gain)), what="Setting gain")
+        if filter_index is not None:
+            self.ok("set_ircut", f_int(1, int(filter_index)), what="Setting filter")
+
+    def _send_wait(self, name, payload=b"", done_if=None, timeout=20, what=""):
+        """Send a command; finished when it is answered OK, or when done_if() says the telescope has
+        reported it (some firmware only sends the notice). Raises on an error code or no answer."""
+        module, cmd = C[name]
+        ev = threading.Event()
+        slot = [ev, None]
+        with self._wlock:
+            self._waiters[cmd] = slot
+        sent_at = time.time()
+        try:
+            self.send_nowait(name, payload)
+            while time.time() < sent_at + timeout:
+                if ev.wait(0.25):
+                    code = slot[1][0] if slot[1] else 0
+                    if code != 0:
+                        err = ControlError(f"{what} didn't work: {dwarf_errors.describe(code)}.")
+                        err.code = code
+                        raise err
+                    return
+                if done_if and done_if(sent_at):
+                    self.log.write(f"   (telescope reports {what.lower()} - done)")
+                    return
+                if not self.alive:
+                    raise ControlError("Lost the connection to the telescope.")
+            raise ControlError(f"The telescope didn't answer in time ({what.lower()}).")
+        finally:
+            with self._wlock:
+                if self._waiters.get(cmd) is slot:
+                    del self._waiters[cmd]
+
+    def take_photo(self, camera="tele", exposure="Auto", gain="Auto", filter_index=None):
+        self.enter_general_mode(TECH_PHOTO)
+        if camera == "tele":
+            self.set_photo_settings(exposure, gain, filter_index)
+        sent = time.time()
+        self._send_wait(f"photo_{camera}", done_if=lambda t: self._notice_at.get(15273, 0) >= t,
+                        timeout=30, what="Taking a photo")
+        # wait for the "photo done" notice (long exposures take a while); don't fail if it never comes
+        end = time.time() + 40
+        while time.time() < end and self.alive:
+            seen = self._notice_at.get(15273, 0) >= sent
+            if (seen and not self.state.get("photo_busy")) or (not seen and time.time() > sent + 6):
+                break
+            time.sleep(0.2)
+        self.state["photo_busy"] = False
+
+    def start_timelapse(self, camera="tele", interval_s=5, total_min=0, exposure="Auto", gain="Auto",
+                        filter_index=None):
+        self.enter_general_mode(TECH_TIMELAPSE)
+        if camera == "tele":
+            self.set_photo_settings(exposure, gain, filter_index)
+        self.ok("set_int_param", f_int(1, P_TIMELAPSE_INTERVAL) + f_int(2, int(interval_s)),
+                what="Setting the timelapse interval")
+        self.ok("set_int_param", f_int(1, P_TIMELAPSE_TOTAL) + f_int(2, int(total_min) * 60),
+                what="Setting the timelapse length")
+        self.state["timelapse"] = {"running": True, "camera": camera, "interval": int(interval_s),
+                                   "total": int(total_min) * 60, "elapsed": 0, "started": time.time()}
+        try:
+            self._send_wait(f"timelapse_start_{camera}", done_if=lambda t: self._notice_at.get(15276, 0) >= t,
+                            timeout=20, what="Starting the timelapse")
+        except Exception:
+            self.state["timelapse"]["running"] = False
+            raise
+        self.on_event("timelapse", dict(self.state))
+
+    def stop_timelapse(self):
+        tl = self.state.get("timelapse") or {}
+        camera = tl.get("camera", "tele")
+        try:
+            self._send_wait(f"timelapse_stop_{camera}",
+                            done_if=lambda t: self._notice_at.get(15276, 0) >= t and not tl.get("running"),
+                            timeout=20, what="Stopping the timelapse")
+        finally:
+            tl["running"] = False
+            self.on_event("timelapse", dict(self.state))
 
     def calibrate(self):
+        self.ensure_astro()
         self.ok("calibrate", timeout=300, what="Calibration")
 
     def _locked(self, name):
@@ -498,6 +666,7 @@ class ControlSession:
         self.on_event("tracking", dict(self.state))
 
     def goto_dso(self, ra_hours, dec_deg, name):
+        self.ensure_astro()
         seq = self._stop_seq
         self.state["tracking"] = False
         self.state["goto_target"] = name
@@ -507,6 +676,7 @@ class ControlSession:
             self._locked(name)
 
     def goto_solar(self, index, name, lat, lon):
+        self.ensure_astro()
         seq = self._stop_seq
         self.state["tracking"] = False
         self.state["goto_target"] = name
@@ -551,6 +721,7 @@ class ControlSession:
 
     def autofocus(self):
         """Star-based autofocus (astro mode). Blocks until it finishes."""
+        self.ensure_astro()
         self.ok("astro_af", f_int(1, 0), timeout=240, what="Autofocus")
 
     def stop_autofocus(self):
@@ -566,6 +737,7 @@ class ControlSession:
         self.send_nowait("focus_cont_stop")
 
     def set_capture_settings(self, exposure_name, gain, filter_index, frames):
+        self.ensure_astro()
         idx = dict(exposures_for(self.model)).get(str(exposure_name))
         if idx is None:
             raise ControlError(f"{exposure_name} s isn't available on this telescope.")
@@ -743,7 +915,9 @@ def build_task(t, model):
     idx = dict(exposures_for(model)).get(str(t["exposure"]))
     if idx is None:
         raise ControlError(f"{t['exposure']} s isn't available on this telescope ({t['name']}).")
-    fname = next((f[0] for f in FILTERS if f[1] == int(t["filter_index"])), "Astro Filter")
+    if int(t["filter_index"]) not in [f[1] for f in filters_for(model)]:
+        raise ControlError(f"{t['name']}: that filter isn't on this telescope.")
+    fname = next((f[0] for f in FILTERS_DWARF3 if f[1] == int(t["filter_index"])), "Astro Filter")
     return {
         "name": t["name"], "wellknownName": t.get("common") or t["name"],
         "ra": float(t["ra"]), "dec": float(t["dec"]),

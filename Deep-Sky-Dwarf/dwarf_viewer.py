@@ -53,7 +53,7 @@ from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.13"
+APP_VERSION = "2.14"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -1321,6 +1321,10 @@ class App(ControlUI):
         self._render_sensor_age()
         self._update_lock_status()
         self.update_tracking_panel()
+        if int(time.time()) != getattr(self, "_tl_sec", 0):      # timelapse clock, once a second
+            self._tl_sec = int(time.time())
+            if self.in_control(self.current_ip):
+                self._show_timelapse_status()
 
         if reader.state in ("live", "reconnecting"):
             frame, fid = reader.latest()
