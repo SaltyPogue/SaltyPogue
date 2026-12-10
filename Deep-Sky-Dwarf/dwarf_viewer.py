@@ -49,6 +49,7 @@ import dwarf_schedule as ds
 import dwarf_status as dst
 from control_ui import ControlUI
 from dwarf_control import ControlError as dc_errors
+from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
 APP_VERSION = "2.0"
@@ -62,9 +63,11 @@ INFO_PORT = 8082             # DWARF device web server; used to guess the model 
 HOTSPOT_IP = "192.168.88.1"  # address of the telescope when you join its own Wi-Fi
 
 LENSES = {
-    "tele": ("Telephoto", "/ch0/stream0"),
-    "wide": ("Wide Angle", "/ch1/stream0"),
+    "tele": ("Telephoto", "/ch0/stream0", "/mainstream"),
+    "wide": ("Wide Angle", "/ch1/stream0", "/secondstream"),
 }
+MJPEG_PORT = 8092      # the telescope's HTTP JPEG stream (used when a lens isn't sending RTSP)
+HTTP_OPTIONS = "fflags;nobuffer|flags;low_delay"
 
 # Colours
 C_TEXT = "#e8eefc"
@@ -197,11 +200,20 @@ def find_dwarfs():
 # --------------------------------------------------------------------------- video
 
 class StreamReader(threading.Thread):
-    """Reads one RTSP stream in the background, keeps only the newest frame, reconnects by itself."""
+    """Reads a lens's live view in the background, keeps only the newest frame, reconnects by itself.
+    Tries, in turn: RTSP over TCP, the HTTP JPEG stream (port 8092), RTSP over UDP - and sticks with
+    whichever delivers pictures. (A lens in JPEG mode, e.g. the DWARF mini telephoto, has no RTSP picture.)"""
 
-    def __init__(self, url):
+    def __init__(self, ip, lens):
         super().__init__(daemon=True)
-        self.url = url
+        _, rtsp_path, http_path = LENSES[lens]
+        rtsp = f"rtsp://{ip}:{RTSP_PORT}{rtsp_path}"
+        self.sources = [(rtsp, TRANSPORT_OPTIONS[0], "RTSP/TCP"),
+                        (f"http://{ip}:{MJPEG_PORT}{http_path}", HTTP_OPTIONS, "HTTP JPEG"),
+                        (rtsp, TRANSPORT_OPTIONS[1], "RTSP/UDP")]
+        self.lens = lens
+        self.url = rtsp
+        self.source_name = ""
         self.state = "connecting"      # connecting | live | waiting
         self.frame = None
         self.frame_id = 0
@@ -217,22 +229,26 @@ class StreamReader(threading.Thread):
             return self.frame, self.frame_id
 
     def run(self):
-        attempt = 0
+        log = dc_log()
+        idx = 0
         while not self._halt.is_set():
-            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = TRANSPORT_OPTIONS[attempt % len(TRANSPORT_OPTIONS)]
-            attempt += 1
+            url, opts, name = self.sources[idx % len(self.sources)]
+            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = opts
+            log.write(f"video {self.lens}: trying {name}  {url}")
             try:
-                cap = cv2.VideoCapture(self.url, cv2.CAP_FFMPEG,
-                                       [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 6000,
+                cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG,
+                                       [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000,
                                         cv2.CAP_PROP_READ_TIMEOUT_MSEC, 6000])
             except Exception:
                 cap = None
             if cap is None or not cap.isOpened():
                 if cap is not None:
                     cap.release()
+                log.write(f"video {self.lens}: {name} gave no picture")
                 self.failures += 1
                 self.state = "waiting"
-                self._halt.wait(2.5)
+                idx += 1
+                self._halt.wait(1.0 if idx % len(self.sources) else 2.5)
                 continue
 
             got_any = False
@@ -240,8 +256,10 @@ class StreamReader(threading.Thread):
                 ok, img = cap.read()
                 if not ok or img is None:
                     break
+                if not got_any:
+                    log.write(f"video {self.lens}: LIVE via {name} ({img.shape[1]}x{img.shape[0]})")
+                    self.source_name = name
                 got_any = True
-                attempt -= attempt % len(TRANSPORT_OPTIONS)  # keep the transport that works
                 with self._lock:
                     self.frame = img
                     self.frame_id += 1
@@ -250,6 +268,10 @@ class StreamReader(threading.Thread):
             cap.release()
             if not got_any:
                 self.failures += 1
+                log.write(f"video {self.lens}: {name} opened but sent no frames")
+                idx += 1                      # try the next kind of stream
+            else:
+                log.write(f"video {self.lens}: {name} stopped; reconnecting")   # same kind again first
             if not self._halt.is_set():
                 self.state = "waiting"
                 self._halt.wait(1.5)
@@ -1211,8 +1233,7 @@ class App(ControlUI):
         for key, btn in self._lens_buttons.items():
             btn.set_active(key == lens)
         self.stop_stream()
-        url = f"rtsp://{self.current_ip}:{RTSP_PORT}{LENSES[lens][1]}"
-        self.reader = StreamReader(url)
+        self.reader = StreamReader(self.current_ip, lens)
         self.reader.start()
         self.last_frame_id = -1
         self.canvas.itemconfigure(self.video_item, state="hidden")
@@ -1248,8 +1269,7 @@ class App(ControlUI):
                        "The picture will appear here by itself as soon as the telescope sends it.")
                 if reader.failures >= 4:
                     msg += ("\n\nStill nothing? Check that the telescope and this computer are on the same Wi-Fi."
-                            + ("\nIf Telephoto works but Wide Angle doesn't, your model may only share "
-                               "the telephoto view." if self.lens == "wide" else ""))
+                            + "\nYou can also try the other lens with the buttons below.")
             self.canvas.itemconfigure(v["message"], text=msg)
             self.canvas.itemconfigure(v["live"], text="Waiting...", fill=C_DIM)
         self.root.after(30, self._tick, gen)

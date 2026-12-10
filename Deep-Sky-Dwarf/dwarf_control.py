@@ -109,11 +109,36 @@ class ControlError(Exception):
     pass
 
 
+def program_folder():
+    """The folder Deep Sky Dwarf runs from (next to the .exe, or next to this file)."""
+    import sys
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+_LOG_PATH = None
+
+
 def log_path():
-    base = os.environ.get("APPDATA") or os.path.expanduser("~")
-    folder = os.path.join(base, "DWARF Live Viewer")
-    os.makedirs(folder, exist_ok=True)
-    return os.path.join(folder, "control_log.txt")
+    """Log lives in the program's own folder (e.g. Desktop\\Deep_Sky_Dwarf). If that folder can't be
+    written to, it falls back to %APPDATA%\\Deep_Sky_Dwarf."""
+    global _LOG_PATH
+    if _LOG_PATH:
+        return _LOG_PATH
+    for folder in (program_folder(),
+                   os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "Deep_Sky_Dwarf")):
+        try:
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, "Deep_Sky_Dwarf_log.txt")
+            with open(path, "a", encoding="utf-8"):
+                pass
+            _LOG_PATH = path
+            return path
+        except OSError:
+            continue
+    _LOG_PATH = os.devnull
+    return _LOG_PATH
 
 
 CMD_NAMES = {v[1]: k for k, v in C.items()}
@@ -123,7 +148,8 @@ CMD_NAMES.update({15201: "notify battery", 15202: "notify charging", 15203: "not
 
 
 class Log:
-    """Plain-text log of every message to/from the telescope (for troubleshooting)."""
+    """Plain-text log of telescope messages and video attempts (for troubleshooting).
+    One shared log per program run; it starts fresh each time the program opens."""
     def __init__(self):
         self.lock = threading.Lock()
         try:
@@ -142,11 +168,17 @@ class Log:
                 pass
 
     def close(self):
-        if self.f:
-            try:
-                self.f.close()
-            except OSError:
-                pass
+        pass        # shared for the whole run
+
+
+_LOG = None
+
+
+def get_log():
+    global _LOG
+    if _LOG is None:
+        _LOG = Log()
+    return _LOG
 
 
 class ControlSession:
@@ -164,7 +196,7 @@ class ControlSession:
         self.state = {}                # live status (same keys as dwarf_status) + goto/calib/capture
         self._threads = []
         self._closed_code = None
-        self.log = Log()
+        self.log = get_log()
         self.log.write(f"Deep Sky Dwarf control log - telescope {ip}")
 
     # ---------- connection

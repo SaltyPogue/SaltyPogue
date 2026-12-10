@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.1
+DEEP SKY DWARF  2.2
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -102,7 +102,11 @@ TROUBLESHOOTING
 * Telescope not found -> Type in an Address (the IP shown in the app).
 * "Telescope is busy" -> the phone app (or another program) is connected.
   Close it, then try again.
-* No live picture -> open LIVE in the DWARFLAB app.
+* No live picture -> open LIVE in the DWARFLAB app. The app tries the
+  telescope's RTSP video first, then its HTTP JPEG stream (port 8092),
+  which is what the DWARF mini telephoto uses.
+* Troubleshooting log: Deep_Sky_Dwarf_log.txt in the program's folder
+  (next to Deep Sky Dwarf.exe). It starts fresh each time you open the app.
 * Calibration / GoTo failed -> check for clouds, level the scope, wait
   until it's properly dark.
 * After driving with the D-pad, run Calibrate again before a GoTo.
@@ -115,7 +119,7 @@ Standalone: Python standard library + OpenCV/Pillow/NumPy (installed by
 BUILD_APP.bat for the video). The telescope protocol is implemented
 in-house; command numbers and message layouts are protocol facts from
 community documentation (dwarf_python_api, dwarflab-sdk), no code copied.
-Control: ws://<ip>:9900 (protobuf). Live video: rtsp://<ip>:554/ch0|ch1/stream0.
+Control: ws://<ip>:9900 (protobuf). Live video: rtsp://<ip>:554/ch0|ch1/stream0, fallback http://<ip>:8092/mainstream|secondstream.
 Album: http://<ip>:8082/album/list/mediaInfos, files on port 80.
 Stellarium: Remote Control API, http://127.0.0.1:8090.
 Messier positions from the OpenNGC database by Mattia Verga (CC-BY-SA 4.0).
