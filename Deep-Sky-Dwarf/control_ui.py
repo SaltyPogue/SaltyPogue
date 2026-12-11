@@ -844,8 +844,8 @@ class ControlUI:
             f"Turn it to face true {'north (toward Polaris)' if north else 'south (toward the south celestial pole)'}"
             " - a compass or an app like PS Align Pro helps.",
             "Click Measure Alignment. The telescope turns and recognises stars (a minute or two).",
-            "Adjust the tripod head a little, then Measure again. Aim for both numbers under 1\u00b0. "
-            "+/- shows which way it's off; if a number gets bigger after you adjust, go the other way.",
+            "Turn and tilt the tripod head the way the app says (Clockwise / Counterclockwise, Higher / Lower), "
+            "a little at a time, then Measure again. Aim for both under 1\u00b0.",
         ]
         box = tk.Frame(d, bg=C_PANEL)
         box.pack(fill="x", padx=24, pady=6)
@@ -858,12 +858,30 @@ class ControlUI:
         read = tk.Frame(d, bg=C_FIELD)
         read.pack(fill="x", padx=24, pady=(10, 4))
         vals = {}
-        for key, title in (("azi", "Left / right (azimuth)"), ("alt", "Up / down (altitude)")):
+        hints = {}
+        for key, title in (("azi", "Turn (azimuth)"), ("alt", "Tilt (altitude)")):
             cell = tk.Frame(read, bg=C_FIELD)
             cell.pack(side="left", expand=True, fill="x", pady=10)
             self.lbl(cell, title, 10, C_DIM).pack()
+            hints[key] = tk.Label(cell, text="", font=(FONT, 15, "bold"), bg=C_FIELD, fg=C_TEXT)
+            hints[key].pack()
             vals[key] = tk.Label(cell, text="--", font=(FONT, 28, "bold"), bg=C_FIELD, fg=C_DIM)
             vals[key].pack()
+        # Which way each sign means isn't documented by DWARFLAB. Default: the usual polar-alignment convention
+        # (+ altitude = aimed too high -> Lower; + azimuth = aimed east of the pole -> Counterclockwise).
+        # If the app's directions make the numbers grow, this box flips them, remembered per telescope model.
+        flip_key = self.control.model or "dwarf"
+        flips = self.settings.setdefault("eq_flip", {})
+        flip_var = tk.BooleanVar(value=bool(flips.get(flip_key)))
+
+        def flip_changed():
+            flips[flip_key] = bool(flip_var.get())
+            self.save()
+            if self.control.state.get("eq"):
+                show(self.control.state["eq"]["azi"], self.control.state["eq"]["alt"])
+        tk.Checkbutton(d, text="Directions backwards? (the numbers grow when I follow them) - tick to flip",
+                       variable=flip_var, command=flip_changed, bg=C_PANEL, fg=C_DIM, selectcolor=C_FIELD,
+                       activebackground=C_PANEL, activeforeground=C_TEXT, font=(FONT, 9)).pack()
         verdict = self.lbl(d, "Not measured yet.", 11, C_DIM, True, wraplength=640)
         verdict.pack(pady=6)
         row = tk.Frame(d, bg=C_PANEL)
@@ -879,8 +897,16 @@ class ControlUI:
             return C_GOOD if a <= 1 else C_WARN if a <= 3 else C_BAD
 
         def show(azi, alt):
+            sign = -1 if flip_var.get() else 1
             for key, v in (("azi", azi), ("alt", alt)):
-                vals[key].configure(text=f"{v:+.2f}\u00b0", fg=color(v))
+                vals[key].configure(text=f"{abs(v):.2f}\u00b0", fg=color(v))
+                if abs(v) <= 1:
+                    hints[key].configure(text="\u2714 Good", fg=C_GOOD)
+                elif key == "alt":
+                    hints[key].configure(text="\u25bc Lower" if v * sign > 0 else "\u25b2 Higher", fg=color(v))
+                else:
+                    hints[key].configure(text="\u21ba Counterclockwise" if v * sign > 0 else "\u21bb Clockwise",
+                                         fg=color(v))
             worst = max(abs(azi), abs(alt))
             verdict.configure(text=("Aligned. EQ mode is ready - you can GoTo and shoot." if worst <= 1 else
                                     "Close. Make a small adjustment and measure again." if worst <= 3 else

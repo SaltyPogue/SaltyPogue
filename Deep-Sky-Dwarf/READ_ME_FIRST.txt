@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.22
+DEEP SKY DWARF  2.23
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -87,8 +87,12 @@ FULL CONTROL
                  DWARF to your latitude on a tripod head or wedge, face it
                  north (south below the equator), then Measure Alignment:
                  the telescope recognises stars and shows how far off it
-                 is, left/right (azimuth) and up/down (altitude). Adjust
-                 and measure again until both are under 1 degree (green).
+                 is and which way to move it, like the DWARFLAB app:
+                 Clockwise / Counterclockwise and Higher / Lower. Adjust a
+                 little and measure again until both are under 1 degree
+                 (green). If following the directions makes the numbers
+                 grow, tick "Directions backwards?" - it's remembered for
+                 that telescope model.
    Focus - / + - tap for a small step, hold to keep moving
                  (- = nearer, + = farther / infinity)
   Under the live picture:
