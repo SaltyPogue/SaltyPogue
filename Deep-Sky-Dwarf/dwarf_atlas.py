@@ -307,3 +307,120 @@ def parse_coord(text, hours=False):
     nums = [abs(float(p)) for p in parts[:3]]
     v = nums[0] + (nums[1] / 60 if len(nums) > 1 else 0) + (nums[2] / 3600 if len(nums) > 2 else 0)
     return sign * v
+
+
+# ---------------------------------------------------------------- start Stellarium with the app (Windows)
+
+def _stellarium_candidates():
+    """Places stellarium.exe is usually installed: the registry first, then the usual program folders."""
+    found = []
+    try:
+        import winreg
+        for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            try:
+                with winreg.OpenKey(root, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\stellarium.exe") as k:
+                    found.append(winreg.QueryValue(k, None))
+            except OSError:
+                pass
+            for base in (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+                         r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"):
+                try:
+                    with winreg.OpenKey(root, base) as k:
+                        for i in range(winreg.QueryInfoKey(k)[0]):
+                            try:
+                                with winreg.OpenKey(k, winreg.EnumKey(k, i)) as sub:
+                                    name = winreg.QueryValueEx(sub, "DisplayName")[0]
+                                    if str(name).lower().startswith("stellarium"):
+                                        loc = winreg.QueryValueEx(sub, "InstallLocation")[0]
+                                        found.append(os.path.join(loc, "stellarium.exe"))
+                            except OSError:
+                                pass
+                except OSError:
+                    pass
+    except ImportError:
+        pass
+    for env in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "LOCALAPPDATA"):
+        base = os.environ.get(env)
+        if not base:
+            continue
+        for folder in (base, os.path.join(base, "Programs")):
+            try:
+                for name in os.listdir(folder):
+                    if name.lower().startswith("stellarium"):
+                        found.append(os.path.join(folder, name, "stellarium.exe"))
+            except OSError:
+                pass
+    return found
+
+
+def find_stellarium(saved=None):
+    """Full path of stellarium.exe, or None."""
+    for p in ([saved] if saved else []) + _stellarium_candidates():
+        p = str(p or "").strip().strip('"')
+        if p and os.path.isfile(p):
+            return p
+    return None
+
+
+def stellarium_process_running():
+    """True if a copy of Stellarium is already open (even before its Remote Control answers)."""
+    if os.name != "nt":
+        return stellarium_running()
+    import subprocess
+    try:
+        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq stellarium.exe", "/NH"], capture_output=True,
+                             stdin=subprocess.DEVNULL, text=True, timeout=10, creationflags=0x08000000).stdout
+        return "stellarium.exe" in out.lower()
+    except Exception:
+        return stellarium_running()
+
+
+def start_stellarium_minimized(exe, log=lambda s: None):
+    """Open Stellarium minimized, without taking the focus. Returns what happened, in words.
+    Stellarium normally opens full screen, so its windows are also minimized as they appear."""
+    if stellarium_process_running():
+        return "already open"
+    if not exe:
+        return "not found"
+    import subprocess
+    import threading
+    si = None
+    flags = 0
+    if os.name == "nt":
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 7                               # SW_SHOWMINNOACTIVE
+        flags = 0x00000200 | 0x00000008                  # new process group, detached: stays open after we close
+    proc = subprocess.Popen([exe], cwd=os.path.dirname(exe), startupinfo=si, creationflags=flags, close_fds=True,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    log(f"Stellarium started (pid {proc.pid}): {exe}")
+    if os.name == "nt":
+        threading.Thread(target=_keep_minimized, args=(proc.pid, log), daemon=True).start()
+    return "started"
+
+
+def _keep_minimized(pid, log, wait=120, hold=30):
+    """Minimize Stellarium's windows as they show up (splash, then the main window, which may go full screen
+    a few seconds later), for `hold` seconds after the first one."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    first = None
+    t0 = time.time()
+    proto = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    while time.time() - t0 < wait and (first is None or time.time() - first < hold):
+        wins = []
+
+        def each(hwnd, _):
+            p = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
+            if p.value == pid and user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd):
+                wins.append(hwnd)
+            return True
+        user32.EnumWindows(proto(each), 0)
+        for hwnd in wins:
+            user32.ShowWindow(hwnd, 6)                   # SW_MINIMIZE
+            if first is None:
+                first = time.time()
+                log("Stellarium minimized")
+        time.sleep(0.4)

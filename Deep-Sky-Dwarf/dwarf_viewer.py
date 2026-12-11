@@ -48,6 +48,7 @@ from PIL import Image, ImageTk
 import tkinter as tk
 
 import dwarf_control as dc
+import dwarf_atlas as da
 import dwarf_plans as dp
 import dwarf_schedule as ds
 import dwarf_status as dst
@@ -56,7 +57,7 @@ from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.26"
+APP_VERSION = "2.27"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -843,7 +844,31 @@ class App(ControlUI):
         self.sky = SkyAnimator(self)
         self.sky.start()
         root.after(500, self.maybe_welcome)
+        root.after(900, self.auto_start_stellarium)
         self._pulse()
+
+    def auto_start_stellarium(self):
+        """Open Stellarium minimized when the app starts (Settings), unless it's already open."""
+        if not self.settings.get("start_stellarium", True) or os.name != "nt":
+            return
+
+        def work():
+            exe = da.find_stellarium(self.settings.get("stellarium_path"))
+            return exe, da.start_stellarium_minimized(exe, log=lambda m: dc_log().write(m))
+
+        def done(res):
+            if isinstance(res, Exception):
+                dc_log().write(f"Stellarium start failed: {res}")
+                return
+            exe, what = res
+            if exe and exe != self.settings.get("stellarium_path"):
+                self.settings["stellarium_path"] = exe
+                self.save()
+            if what == "started":
+                self.toast("Opening Stellarium (minimized)...")
+            elif what == "not found":
+                self.toast("Couldn't find Stellarium to open it - choose it in Settings.", 6)
+        self.run_bg(work, done)
 
     def _pulse(self):
         self._pulse_phase += 0.24

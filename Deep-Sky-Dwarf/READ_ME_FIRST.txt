@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.26
+DEEP SKY DWARF  2.27
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -33,6 +33,14 @@ A welcome guide walks you through it:
    If Stellarium is installed and running, "Get from Stellarium" fills it in.
 Then click your telescope.
 
+
+STELLARIUM
+----------
+Deep Sky Dwarf opens Stellarium for you, minimized, when it starts (if
+Stellarium isn't open already, so you never get two copies). It finds
+Stellarium by itself; if it can't, click Settings > Choose... and pick
+stellarium.exe. To stop it opening Stellarium, untick "Open Stellarium
+(minimized) when Deep Sky Dwarf starts" in Settings.
 
 PLAN A NIGHT (no telescope needed)
 -------------------------

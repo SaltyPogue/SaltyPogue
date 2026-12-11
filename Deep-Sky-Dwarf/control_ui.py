@@ -129,11 +129,11 @@ class ControlUI:
         return tk.Label(parent, text=text, font=(FONT, size, "bold" if bold else "normal"), bg=parent["bg"],
                         fg=color, **kw)
 
-    def btn(self, parent, text, cmd, kind="normal", size=11, **kw):
+    def btn(self, parent, text, cmd, kind="normal", size=11, padx=12, **kw):
         bg, hover = (C_ACCENT, C_ACCENT_HOVER) if kind == "accent" else (C_BTN, C_BTN_HOVER)
         fg = C_ON_ACCENT if kind == "accent" else C_TEXT
         b = tk.Button(parent, text=text, command=cmd, font=(FONT, size, "bold"), bg=bg, fg=fg, relief="flat", bd=0,
-                      activebackground=hover, activeforeground=fg, cursor="hand2", padx=12, pady=5,
+                      activebackground=hover, activeforeground=fg, cursor="hand2", padx=padx, pady=5,
                       highlightthickness=0, disabledforeground="#6a6a72", **kw)
         b._c = (bg, hover)
         b.bind("<Enter>", lambda e: b.configure(bg=b._c[1]) if str(b["state"]) != "disabled" else None)
@@ -185,7 +185,7 @@ class ControlUI:
         return None
 
     def open_settings(self, on_saved=None, reason=""):
-        d = self.dialog("Settings", 560, 470)
+        d = self.dialog("Settings", 580, 560)
         self.lbl(d, "Your observing location", 15, C_TEXT, True).pack(pady=(18, 2))
         self.lbl(d, reason or "The telescope needs this to calibrate, find targets and plan schedules.", 10,
                  C_WARN if reason else C_DIM, wraplength=500).pack()
@@ -204,6 +204,32 @@ class ControlUI:
         self.lbl(grid, "Time zone", 11, C_TEXT, True).grid(row=3, column=0, sticky="e", padx=8, pady=6)
         tzv = tk.StringVar(value=cur.get("tz") or guess_tz())
         self.option(grid, tzv, sorted(set(TZ_CHOICES + [tzv.get()])), 18).grid(row=3, column=1, pady=6, sticky="w")
+        # Stellarium: open it with the app
+        st_box = tk.Frame(d, bg=C_PANEL)
+        st_box.pack(pady=(0, 6))
+        st_var = tk.BooleanVar(value=self.settings.get("start_stellarium", True))
+        tk.Checkbutton(st_box, text="Open Stellarium (minimized) when Deep Sky Dwarf starts", variable=st_var,
+                       bg=C_PANEL, fg=C_TEXT, selectcolor=C_FIELD, activebackground=C_PANEL, activeforeground=C_TEXT,
+                       font=(FONT, 10)).pack(anchor="w")
+        st_path = {"v": self.settings.get("stellarium_path") or ""}
+        prow = tk.Frame(st_box, bg=C_PANEL)
+        prow.pack(anchor="w", pady=(2, 0))
+        st_lbl = self.lbl(prow, "", 9, C_DIM, wraplength=400, justify="left")
+        st_lbl.pack(side="left")
+
+        def show_path():
+            st_lbl.configure(text=("Stellarium: " + st_path["v"]) if st_path["v"] else
+                             "Stellarium: not found yet - it's looked for when the app starts, or choose it.")
+
+        def browse():
+            from tkinter import filedialog
+            p = filedialog.askopenfilename(parent=d, title="Find stellarium.exe",
+                                           filetypes=[("Stellarium", "stellarium.exe"), ("Programs", "*.exe")])
+            if p:
+                st_path["v"] = os.path.normpath(p)
+                show_path()
+        self.btn(prow, "Choose...", browse, size=9, padx=8).pack(side="left", padx=(8, 0))
+        show_path()
         msg = self.lbl(d, "", 10, C_BAD)
         msg.pack()
 
@@ -229,6 +255,9 @@ class ControlUI:
                 return
             self.settings["location"] = {"lat": lat, "lon": lon, "place": fields["place"].get().strip(),
                                          "tz": tzv.get()}
+            self.settings["start_stellarium"] = bool(st_var.get())
+            if st_path["v"]:
+                self.settings["stellarium_path"] = st_path["v"]
             self.save()
             d.destroy()
             if on_saved:
@@ -564,16 +593,16 @@ class ControlUI:
             P["tabs"][t] = (b, item)
         P["note"] = self.add_text("", 10, C_WARN, anchor="w")
         tools = tk.Frame(cv, bg=C_PANEL)
-        self.btn(tools, "Calibrate", self.do_calibrate, size=9).pack(side="left")
-        self.btn(tools, "Auto Focus", self.do_autofocus, size=9).pack(side="left", padx=(5, 0))
-        self.btn(tools, "EQ Mode", self.open_eq_wizard, size=9).pack(side="left", padx=(5, 8))
-        self.lbl(tools, "Focus", 9, C_DIM, True).pack(side="left")
-        for sym, direction, tip in (("\u2212", 1, "near"), ("+", 0, "far")):
-            b = tk.Button(tools, text=sym, font=(FONT, 11, "bold"), bg=C_BTN, fg=C_TEXT, relief="flat", width=2,
-                          activebackground=C_BTN_HOVER, cursor="hand2")
+        # one row that fits the panel: the focus buttons are the same height and font as the others
+        self.btn(tools, "Calibrate", self.do_calibrate, size=9, padx=7).pack(side="left")
+        self.btn(tools, "Auto Focus", self.do_autofocus, size=9, padx=7).pack(side="left", padx=(4, 0))
+        self.btn(tools, "EQ Mode", self.open_eq_wizard, size=9, padx=7).pack(side="left", padx=(4, 6))
+        self.lbl(tools, "Focus", 9, C_DIM, True).pack(side="left", padx=(0, 3))
+        for sym, direction in (("\u2212", 1), ("+", 0)):
+            b = self.btn(tools, sym, None, size=9, padx=6)
             b.bind("<ButtonPress-1>", lambda e, d=direction: self.focus_press(d))
             b.bind("<ButtonRelease-1>", lambda e: self.focus_release())
-            b.pack(side="left", padx=2)
+            b.pack(side="left", padx=(0, 3))
         P["tools"] = tools
         P["tools_item"] = cv.create_window(0, 0, window=tools, anchor="w", state="hidden")
         self.items.append(P["tools_item"])
