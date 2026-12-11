@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.21
+DEEP SKY DWARF  2.22
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -94,6 +94,9 @@ FULL CONTROL
   Under the live picture:
    LOCKED ON (pulsing red) + target name - the telescope is tracking it
    SHOOTING (pulsing red) + target, frame # of #, # stacked - capturing
+   SHOOT STALLED (amber) - no new frame for several minutes (longer than two exposures). Stop the shoot
+     (the stacked frames are saved) and start it again. If the shoot has really ended and the telescope is only
+     still tracking, the app notices on its own and shows LOCKED ON, and Start Shoot works again.
   Tabs on the right:
    Status  - battery, storage, temperature, capture progress (live)
    Drive   - virtual D-pad: hold an arrow to move, let go to stop.

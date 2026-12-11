@@ -1313,7 +1313,16 @@ class ControlUI:
         exp, gain = P["exp_var"].get(), int(P["gain_var"].get())
         P["shoot_status"].configure(text="Setting up the camera...", fg=C_TEXT)
 
+        st = self.control.state
+        stalled = st.get("capturing") and self._shoot_stalled(st, st.get("progress"))
+        if st.get("capturing") and not stalled:
+            P["shoot_status"].configure(text="A shoot is already running. Click Stop first if you want to start a "
+                                             "new one.", fg=C_WARN)
+            return
+
         def work():
+            if stalled:                     # stuck shoot: stop it (keeps what's stacked), then start fresh
+                self.control.stop_capture()
             self.control.set_capture_settings(exp, gain, fidx, frames)
             self.control.start_capture(fidx)
 

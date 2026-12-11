@@ -47,6 +47,7 @@ from PIL import Image, ImageTk
 
 import tkinter as tk
 
+import dwarf_control as dc
 import dwarf_plans as dp
 import dwarf_schedule as ds
 import dwarf_status as dst
@@ -55,7 +56,7 @@ from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.21"
+APP_VERSION = "2.22"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -1712,6 +1713,12 @@ class App(ControlUI):
             main, sub = "\u25cf  TAKING PHOTO...", ""
         elif tl.get("running"):
             main, sub = "\u25cf  TIMELAPSE", self.timelapse_text(tl)
+        elif st.get("capturing") and self._shoot_stalled(st, p):
+            mins = int(self._shoot_stalled(st, p) // 60)
+            main = "\u26a0  SHOOT STALLED"
+            sub = (f"No new frames for {mins} min" + (f" ({p['current']} of {p['total']}, {p['stacked']} stacked)"
+                                                       if p and p.get("total") else "") +
+                   "  \u00b7  Stop and start the shoot again (stacked frames are kept)")
         elif st.get("capturing"):
             main = "\u25cf  SHOOTING"
             if p:
@@ -1735,8 +1742,32 @@ class App(ControlUI):
                 self.canvas.itemconfigure(L["main"], fill=_blend("#5a4410", "#f2c14e", t))
             elif "PHOTO TAKEN" in main:
                 self.canvas.itemconfigure(L["main"], fill=C_GOOD)
+            elif "STALLED" in main:
+                self.canvas.itemconfigure(L["main"], fill=_blend("#5a4410", "#f2c14e", t))
             else:
                 self.canvas.itemconfigure(L["main"], fill=_blend("#6e1016", "#ff3b3b", t))
+
+    def _shoot_stalled(self, st, p):
+        """Seconds since the shoot last made progress, if that's far longer than a frame takes; else 0.
+        Progress = the frame or stacked count going up, or (Full Control) the exposure countdown ticking."""
+        ip = self.current_ip
+        key = (p.get("current"), p.get("stacked"), p.get("target")) if p else None
+        seen = self._progress_seen.get(ip) if hasattr(self, "_progress_seen") else None
+        if not hasattr(self, "_progress_seen"):
+            self._progress_seen = {}
+        now = time.time()
+        if seen is None or seen[0] != key:
+            self._progress_seen[ip] = (key, now)
+            return 0
+        last = max(seen[1], st.get("exposing_at") or 0)
+        exp = None
+        try:
+            exp = float(str((st.get("shoot") or {}).get("exposure") or "").split("/")[-1]) or None
+        except ValueError:
+            pass
+        limit = max(dc.STALL_SECONDS, 2 * exp + 120) if exp else dc.STALL_SECONDS
+        idle = now - last
+        return idle if idle > limit else 0
 
     def flash_photo(self, text):
         """Brief white flash around the live picture, then PHOTO TAKEN under it for a few seconds."""

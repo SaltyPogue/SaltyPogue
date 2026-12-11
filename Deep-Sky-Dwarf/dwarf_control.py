@@ -102,6 +102,7 @@ P_PHOTO_GAIN = 0x0101000000000002
 P_TIMELAPSE_INTERVAL = 0x0102F00000000019  # seconds
 P_TIMELAPSE_TOTAL = 0x0102F0000000001A     # seconds, 0 = until stopped
 MODE_DEEP_SKY, MODE_GENERAL = 2, 1
+STALL_SECONDS = 240        # no new frame / exposure countdown for this long = the shoot isn't running
 TECH_STACKING, TECH_PHOTO, TECH_TIMELAPSE = 2, 1, 5
 
 # commands: (module, cmd)
@@ -409,12 +410,20 @@ class ControlSession:
             info = dst.decode_state_info(data)
             # the status reply may not mention live stacking (DWARF mini), so don't let it cancel what the
             # capture notices say
-            info["capturing"] = bool(info.get("capturing") or self._capture_running or
-                                     time.time() - self._last_progress_at < 90)
+            # The telescope re-sends its last progress numbers after every status read, even when the shoot has
+            # ended and it's only tracking - so only real activity (counts going up, the exposure countdown)
+            # keeps a shoot "running" here.
+            active = time.time() - max(self._last_progress_at, self._notice_at.get(15255, 0)) < self.stall_limit()
+            if self._capture_running and not active and not info.get("capturing"):
+                self._capture_running = False
+                self.log.write("   no new frames for a while and the telescope doesn't report a capture: shoot over")
+            info["capturing"] = bool(info.get("capturing") or
+                                     ((self._capture_running or self._last_progress_at) and active))
             self.state.update({k: v for k, v in info.items() if k != "code"})
             changed = "status"
         elif cmd == 15255:
             self._notice_at[15255] = time.time()          # exposure countdown: a frame is being taken
+            self.state["exposing_at"] = time.time()
         elif cmd == 15201:
             v = _int(f, 1, bits=32)
             if 0 <= v <= 100:
@@ -434,12 +443,16 @@ class ControlSession:
                 changed = "status"
         elif cmd in dst.PROGRESS_CMDS:
             new = dst.decode_progress(data, cmd)
+            before = self.state.get("progress") or {}
             self.state["progress"] = pr = dst.merge_progress(self.state.get("progress"), new)
+            moved = (pr.get("current"), pr.get("stacked"), pr.get("target")) != \
+                (before.get("current"), before.get("stacked"), before.get("target"))
             self.log.write(f"   progress type {new['update_type']}: sent frames {new['current']} / {new['total']}, "
                            f"stacked {new['stacked']}  ->  showing {pr['current']} of {pr['total']}, "
                            f"{pr['stacked']} stacked")
-            self.state["capturing"] = True
-            self._last_progress_at = time.time()
+            if moved:                                      # a repeat of the same numbers isn't progress
+                self.state["capturing"] = True
+                self._last_progress_at = time.time()
             changed = "status"
         elif cmd == 15239:
             self.state["eq_running"] = _int(f, 1, bits=32) == 1
@@ -484,6 +497,7 @@ class ControlSession:
             self.state["solves"] = _int(f, 2, bits=32)
             changed = "calibration"
         elif cmd == 15211:
+            self._notice_at[15211] = time.time()
             self.state["goto"] = ASTRO_STATE.get(_int(f, 1, bits=32), "?")
             if _str(f, 2):
                 self.state["goto_target"] = _str(f, 2)
@@ -730,13 +744,28 @@ class ControlSession:
         self.state["tracking_target"] = name
         self.on_event("tracking", dict(self.state))
 
+    def _goto(self, cmd_name, payload, name):
+        """Send a GoTo and wait until it's done: an OK reply, or - as a DWARF 3 does - only the "tracking"
+        notice once it has locked on (it may never reply to the GoTo itself). If its GoTo notices say the
+        move ended without locking on, that's reported instead of waiting out the full time."""
+        def done_if(t):
+            if self._tracking_notice_at >= t and self.state.get("tracking"):
+                return True
+            ended = self._notice_at.get(15211, 0)
+            if ended >= t and self.state.get("goto") in ("stopped", "idle") and time.time() - ended > 20 \
+                    and not self.state.get("tracking"):
+                raise ControlError(f"GoTo {name} ended without locking on. Check that the target is above the "
+                                   "horizon and the sky is clear, then try again.")
+            return False
+        self._send_wait(cmd_name, payload, done_if=done_if, timeout=300, what=f"GoTo {name}")
+
     def goto_dso(self, ra_hours, dec_deg, name):
         self.ensure_astro()
         seq = self._stop_seq
         self.state["tracking"] = False
         self.state["goto_target"] = name
-        self._busy_retry(lambda: self.ok("goto_dso", f_double(1, ra_hours) + f_double(2, dec_deg) +
-                                         f_str(3, name or "Target"), timeout=300, what=f"GoTo {name}"))
+        self._busy_retry(lambda: self._goto("goto_dso", f_double(1, ra_hours) + f_double(2, dec_deg) +
+                                            f_str(3, name or "Target"), name))
         if seq == self._stop_seq:           # not stopped by the user while it was moving
             self._locked(name)
 
@@ -745,8 +774,8 @@ class ControlSession:
         seq = self._stop_seq
         self.state["tracking"] = False
         self.state["goto_target"] = name
-        self._busy_retry(lambda: self.ok("goto_solar", f_int(1, index) + f_double(2, lon) + f_double(3, lat) +
-                                         f_str(4, name), timeout=300, what=f"GoTo {name}"))
+        self._busy_retry(lambda: self._goto("goto_solar", f_int(1, index) + f_double(2, lon) + f_double(3, lat) +
+                                            f_str(4, name), name))
         if seq == self._stop_seq:
             self._locked(name)
 
@@ -801,8 +830,17 @@ class ControlSession:
     def focus_stop(self):
         self.send_nowait("focus_cont_stop")
 
+    def stall_limit(self):
+        """How long a running shoot may go without a new frame or exposure countdown before it's treated as over."""
+        try:
+            exp = float(str((self.state.get("shoot") or {}).get("exposure") or "").split("/")[-1]) or None
+        except ValueError:
+            exp = None
+        return max(STALL_SECONDS, 2 * exp + 120) if exp else STALL_SECONDS
+
     def set_capture_settings(self, exposure_name, gain, filter_index, frames):
         self.ensure_astro()
+        self.state["shoot"] = {"exposure": exposure_name, "frames": frames}
         idx = dict(exposures_for(self.model)).get(str(exposure_name))
         if idx is None:
             raise ControlError(f"{exposure_name} s isn't available on this telescope.")
