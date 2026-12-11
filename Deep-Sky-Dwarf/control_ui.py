@@ -317,8 +317,12 @@ class ControlUI:
                 try:
                     step("Setting the telescope's clock and location..." + ("  (2nd try)" if attempt == 2 else ""))
                     cs.handshake(lat, lon, tz)
-                    step("Switching to astro mode...")
-                    cs.enter_astro_mode()
+                    step("Checking whether a shoot is running...")
+                    if cs.shoot_running():
+                        cs.join_running_shoot()     # don't touch the mode: it would reset the stacked view
+                    else:
+                        step("Switching to astro mode...")
+                        cs.enter_astro_mode()
                     return cs
                 except dc.TelescopeSilent:
                     cs.close()

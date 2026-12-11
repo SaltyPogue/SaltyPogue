@@ -128,6 +128,10 @@ def merge_progress(old, new):
         out["current"] = new["current"]
     if new.get("has_stacked") and (new["stacked"] or not old.get("stacked")):
         out["stacked"] = new["stacked"]
+    # a merged result may itself be merged again (e.g. a status read into the screen's copy): keep track of
+    # every count it holds, not just the ones in the last message
+    out["has_current"] = bool(old.get("has_current") or new.get("has_current"))
+    out["has_stacked"] = bool(old.get("has_stacked") or new.get("has_stacked"))
     return out
 
 

@@ -55,7 +55,7 @@ from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.19"
+APP_VERSION = "2.20"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -268,6 +268,14 @@ def merge_scan(cameras, macs, found, found_macs):
                 if i == ip and m != mac:
                     del macs[m]
             macs[mac] = ip
+    # leftovers from before MAC addresses were kept: an offline entry of a model that is online right now,
+    # with no MAC on record, is that same telescope at an old address
+    known = set(macs.values())
+    online_models = {n for n in found.values() if n != generic}
+    for o in [o for o in cameras if o not in found and o not in known and cameras[o] in online_models]:
+        new_ip = next((i for i, n in found.items() if n == cameras[o]), None)
+        moved.append((o, new_ip))
+        cameras.pop(o)
     return cameras, macs, moved
 
 
@@ -908,8 +916,9 @@ class App(ControlUI):
                 label = f"{name}\n{ip}"
                 if ip not in found_now and not self.scanning:
                     label += "\n(Currently Offline)"
-                b, item = self.add_button(label, lambda i=ip: self.show_viewer(i), 15,
-                                          kind="card", width=18, pady=18)
+                offline = ip not in found_now and not self.scanning
+                b, item = self.add_button(label, (lambda i=ip: self.offline_card(i, rebuild_cards)) if offline
+                                          else (lambda i=ip: self.show_viewer(i)), 15, kind="card", width=18, pady=18)
                 cards.append((b, item))
             if self.scanning:
                 self.canvas.itemconfigure(status, text="Looking for telescopes on your Wi-Fi...")
@@ -960,6 +969,34 @@ class App(ControlUI):
         self.start_scan()
         if getattr(self, "on_scan_done", None):
             self.on_scan_done()
+
+    def offline_card(self, ip, refresh):
+        """A telescope that didn't answer the last search: try it anyway, or forget it."""
+        name = self.cameras.get(ip, "DWARF Telescope")
+        d = self._dialog("Telescope offline", 560, 270)
+        tk.Label(d, text=f"{name}  \u00b7  {ip}", font=(FONT, 15, "bold"), bg=C_PANEL, fg=C_TEXT).pack(pady=(22, 6))
+        tk.Label(d, text="It didn't answer the last search. It may be switched off, or it now has a different "
+                         "address (click Search Again with it switched on - it's found at its new address).",
+                 font=(FONT, 11), bg=C_PANEL, fg=C_DIM, wraplength=500, justify="center").pack(padx=20)
+        row = tk.Frame(d, bg=C_PANEL)
+        row.pack(pady=18)
+
+        def forget():
+            self.cameras.pop(ip, None)
+            self.settings["cameras"].pop(ip, None)
+            self.settings["macs"] = {m: i for m, i in self.settings.get("macs", {}).items() if i != ip}
+            try:
+                save_settings(self.settings)
+            except OSError:
+                pass
+            d.destroy()
+            refresh()
+
+        for text, cmd, bg in (("Try to Connect", lambda: (d.destroy(), self.show_viewer(ip)), C_ACCENT),
+                              ("Forget It", forget, C_BTN), ("Cancel", d.destroy, C_BTN)):
+            tk.Button(row, text=text, command=cmd, font=(FONT, 12, "bold"), bg=bg,
+                      fg=C_ON_ACCENT if bg == C_ACCENT else C_TEXT, relief="flat", bd=0,
+                      padx=18, pady=8, cursor="hand2").pack(side="left", padx=6)
 
     # ----- dialogs
 
@@ -1217,7 +1254,9 @@ class App(ControlUI):
             entry["error"] = None
             entry["data"] = result
             entry["time"] = when
-            if result.get("progress"):
+            if result.get("progress") and self.in_control(ip):
+                entry["progress"] = dict(result["progress"])     # already merged by the control connection
+            elif result.get("progress"):
                 entry["progress"] = dst.merge_progress(entry.get("progress"), result["progress"])
             elif not result.get("capturing"):
                 entry["progress"] = None

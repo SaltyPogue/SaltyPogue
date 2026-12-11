@@ -413,6 +413,8 @@ class ControlSession:
                                      time.time() - self._last_progress_at < 90)
             self.state.update({k: v for k, v in info.items() if k != "code"})
             changed = "status"
+        elif cmd == 15255:
+            self._notice_at[15255] = time.time()          # exposure countdown: a frame is being taken
         elif cmd == 15201:
             v = _int(f, 1, bits=32)
             if 0 <= v <= 100:
@@ -550,6 +552,28 @@ class ControlSession:
             pass
         self.state["astro_mode"] = True
         self.state["shooting_mode"] = "astro"
+        self.on_event("mode", dict(self.state))
+
+    def shoot_running(self, wait=2.5):
+        """Is a shoot stacking right now? The status reply doesn't always say (DWARF mini), so also listen
+        briefly for the exposure countdown (every second while exposing) or a progress notice."""
+        end = time.time() + wait
+        while True:
+            if self.state.get("capturing") or self._capture_running or \
+                    time.time() - self._notice_at.get(15255, 0) < 3 or time.time() - self._last_progress_at < 30:
+                return True
+            if time.time() >= end or not self.alive:
+                return False
+            time.sleep(0.2)
+
+    def join_running_shoot(self):
+        """Full Control taken while a shoot (or a schedule) is stacking: the telescope is already in astro
+        mode. Re-sending the mode / camera / technique commands would reset its preview from the stacked
+        picture to the plain live view, so leave everything as it is."""
+        self.log.write("   a shoot is running - joining it without changing the telescope's mode")
+        self.state["astro_mode"] = True
+        self.state["shooting_mode"] = "astro"
+        self._capture_running = True
         self.on_event("mode", dict(self.state))
 
     def ensure_astro(self):
