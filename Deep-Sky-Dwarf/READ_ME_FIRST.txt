@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.24
+DEEP SKY DWARF  2.25
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -40,7 +40,8 @@ On the home screen, click "Plan a Night", then "+ New Plan".
   * Pick which telescope it's for (DWARF mini or DWARF 3) and the night
     (tonight up to six nights ahead).
   * The schedule is named after the night and the telescope, e.g.
-    "Dec 11 Dwarf3" or "Jan 10 Mini", and follows along if you change
+    "Dec 11 Dwarf3" or "Jan 10 Mini" (a target between midnight and
+    7 AM counts as the night before), and follows along if you change
     either. Type your own name to keep it.
   * Add targets with "+ Stellarium selection" (whatever is selected in
     Stellarium right now) or "+ Add target" (Atlas: Messier list,

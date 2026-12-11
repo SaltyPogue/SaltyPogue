@@ -20,9 +20,11 @@ AUTO_NAME_RE = r"^[A-Z][a-z]{2} \d{1,2} (Dwarf3|Mini|Draco|DWARF)$"
 
 def auto_name(model, first_start=None):
     """Default schedule name: month, day of the night, and the telescope - e.g. "Dec 11 Dwarf3".
-    A start after midnight still belongs to the night before."""
+    A start between midnight and 7 AM still belongs to the night before; anything later is that day."""
     from datetime import timedelta
-    night = (first_start - timedelta(hours=12)) if first_start else datetime.now()
+    night = first_start or datetime.now()
+    if first_start and night.hour < 7:
+        night -= timedelta(days=1)
     return f"{night:%b} {night.day} {SHORT_NAMES.get(model, 'DWARF')}"
 
 
