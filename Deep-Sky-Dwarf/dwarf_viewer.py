@@ -56,7 +56,7 @@ from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.25"
+APP_VERSION = "2.26"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -1580,7 +1580,7 @@ class App(ControlUI):
                 text.insert("end", "\n" + line + "\n", "detail")
                 for i, t in enumerate(sorted(p["tasks"], key=lambda t: t["start"]), 1):
                     text.insert("end", f"{i}.  {t['name']}" + (f" ({t['common']})" if t.get("common") else "") +
-                                f"   {t['start'] - timedelta(hours=12):%a} {fmt_clock(t['start'])} - "
+                                f"   {dp.night_date(t['start']):%a} {fmt_clock(t['start'])} - "
                                 f"{fmt_clock(t['end'])}   {t['frames']} x {t['exposure']} s\n", "detail")
 
         def render(schedules):

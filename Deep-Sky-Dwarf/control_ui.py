@@ -1633,7 +1633,8 @@ class ControlUI:
         g = tk.Frame(right, bg=C_PANEL)
         g.pack(anchor="w")
         nights = ["Tonight", "Tomorrow night"] + [
-            (datetime.now() + timedelta(days=k)).strftime("%a %b %d").replace(" 0", " ") for k in range(2, 7)] \
+            (dp.night_date(datetime.now()) + timedelta(days=k)).strftime("%a %b %d").replace(" 0", " ")
+            for k in range(2, 7)] \
             if plan_mode else ["Tonight", "Tomorrow night"]
         day_v = tk.StringVar(value="Tonight")
         start_e, end_e = self.entry(g, 10), self.entry(g, 10)
@@ -1691,20 +1692,18 @@ class ControlUI:
         sel = {"i": None}
 
         def night_base(label):
-            now = datetime.now()
-            base = now if now.hour >= 12 else now - timedelta(days=1)
             k = nights.index(label) if label in nights else 0
-            return (base + timedelta(days=k)).date()
+            return dp.night_date(datetime.now()) + timedelta(days=k)
 
         def night_of(dt):
-            """The label of the night a time belongs to (times before noon belong to the night before)."""
-            k = ((dt - timedelta(hours=12)).date() - night_base("Tonight")).days
+            """The label of the night a time belongs to (times before 7 AM belong to the night before)."""
+            k = (dp.night_date(dt) - night_base("Tonight")).days
             return nights[k] if 0 <= k < len(nights) else nights[0]
 
         def to_dt(text, label):
             base = night_base(label)
             dt = parse_clock(text, base)
-            if dt.hour < 12:                     # after midnight belongs to the next calendar day
+            if dt.hour < dp.NIGHT_ENDS_HOUR:     # after midnight belongs to the next calendar day
                 dt += timedelta(days=1)
             return dt
 
@@ -1712,7 +1711,7 @@ class ControlUI:
             tasks.sort(key=lambda t: t["start"] or datetime.max)
             lb.delete(0, "end")
             for i, t in enumerate(tasks, 1):
-                day = f"{t['start'] - timedelta(hours=12):%a}  " if plan_mode and t["start"] else ""
+                day = f"{dp.night_date(t['start']):%a}  " if plan_mode and t["start"] else ""
                 lb.insert("end", f"  {i}. {t['name']}   {day}{fmt_time(t['start'])} - {fmt_time(t['end'])}   "
                                  f"{t['frames']} x {t['exposure']} s")
             if select is not None and select in tasks:

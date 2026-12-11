@@ -12,10 +12,16 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 SETTINGS_FOLDER = "DWARF Live Viewer"
+NIGHT_ENDS_HOUR = 7        # times from midnight until 7 AM belong to the night before; after that it's a new day
 SEND_WINDOW = timedelta(hours=12)          # the telescope accepts a schedule this long before it starts
 MODELS = {"mini": "DWARF mini", "dwarf3": "DWARF 3"}
 SHORT_NAMES = {"dwarf3": "Dwarf3", "mini": "Mini", "draco": "Draco"}
 AUTO_NAME_RE = r"^[A-Z][a-z]{2} \d{1,2} (Dwarf3|Mini|Draco|DWARF)$"
+
+
+def night_date(dt):
+    """The date of the night a time belongs to (before 7 AM = the night before)."""
+    return (dt - timedelta(hours=NIGHT_ENDS_HOUR)).date()
 
 
 def auto_name(model, first_start=None):
@@ -23,7 +29,7 @@ def auto_name(model, first_start=None):
     A start between midnight and 7 AM still belongs to the night before; anything later is that day."""
     from datetime import timedelta
     night = first_start or datetime.now()
-    if first_start and night.hour < 7:
+    if first_start and night.hour < NIGHT_ENDS_HOUR:
         night -= timedelta(days=1)
     return f"{night:%b} {night.day} {SHORT_NAMES.get(model, 'DWARF')}"
 
