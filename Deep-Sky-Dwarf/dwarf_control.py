@@ -424,6 +424,14 @@ class ControlSession:
         elif cmd == 15255:
             self._notice_at[15255] = time.time()          # exposure countdown: a frame is being taken
             self.state["exposing_at"] = time.time()
+        elif cmd == 15288:
+            # sent as each long exposure starts (about once per frame while stacking): the frame clock
+            self.state["frame_started_at"] = time.time()
+            v = _dbl(f, 1)
+            if 0.05 <= v <= 3600:
+                self.state["frame_len"] = v
+            self.log.write(f"   frame started  (fields {dict((k, v_[0]) for k, v_ in f.items())})")
+            changed = "status"
         elif cmd == 15201:
             v = _int(f, 1, bits=32)
             if 0 <= v <= 100:
@@ -840,7 +848,8 @@ class ControlSession:
 
     def set_capture_settings(self, exposure_name, gain, filter_index, frames):
         self.ensure_astro()
-        self.state["shoot"] = {"exposure": exposure_name, "frames": frames}
+        fname = next((n.replace(" Filter", "") for n, i, _ in filters_for(self.model) if i == int(filter_index)), "")
+        self.state["shoot"] = {"exposure": exposure_name, "frames": frames, "gain": int(gain), "filter": fname}
         idx = dict(exposures_for(self.model)).get(str(exposure_name))
         if idx is None:
             raise ControlError(f"{exposure_name} s isn't available on this telescope.")

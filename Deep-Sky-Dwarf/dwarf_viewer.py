@@ -56,7 +56,7 @@ from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.23"
+APP_VERSION = "2.24"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -103,6 +103,7 @@ FONT = "Segoe UI"
 SPLASH_SECONDS = 3         # how long the splash screen shows at start-up
 STATUS_INTERVAL = 30        # seconds between short status reads
 SIDE_W = 360                # width of the control panel
+FRAME_CLOCK_D = 112         # size of the frame clock on the live view
 
 
 # --------------------------------------------------------------------------- helpers
@@ -111,6 +112,38 @@ def resource_path(name):
     """Find bundled files both when run as a script and as a packaged .exe."""
     base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base, name)
+
+
+CAMERA_PICTURES = {"DWARF 3": "dwarf3.png", "DWARF mini": "mini.png"}
+
+
+def camera_picture(model_name):
+    """The round picture of this telescope for the frame clock (camera_pictures folder), or None.
+    Looked for next to the program and next to the scripts, so it can be swapped without rebuilding."""
+    fname = CAMERA_PICTURES.get(model_name)
+    if not fname:
+        return None
+    dirs = [os.path.dirname(os.path.abspath(sys.executable)) if getattr(sys, "frozen", False) else None,
+            os.path.dirname(os.path.abspath(__file__)), getattr(sys, "_MEIPASS", None)]
+    for d in dirs:
+        if d and os.path.exists(os.path.join(d, "camera_pictures", fname)):
+            try:
+                return Image.open(os.path.join(d, "camera_pictures", fname)).convert("RGB")
+            except OSError:
+                return None
+    return None
+
+
+def _parse_exposure(text):
+    """'60' -> 60.0, '1/10' -> 0.1; None if it isn't a number."""
+    try:
+        t = str(text or "").strip()
+        if "/" in t:
+            a, b = t.split("/", 1)
+            return float(a) / float(b)
+        return float(t) if t else None
+    except (ValueError, ZeroDivisionError):
+        return None
 
 
 def settings_path():
@@ -1224,7 +1257,7 @@ class App(ControlUI):
 
         self.video_item = self.canvas.create_image(0, 0, anchor="center")
         self.items.append(self.video_item)
-        frame_box = self.canvas.create_rectangle(0, 0, 0, 0, outline=C_LINE, width=1)
+        frame_box = self.canvas.create_rectangle(0, 0, 0, 0, outline="#1c1c20", width=1)
         self.items.append(frame_box)
         # black "screen" behind the picture: black until the camera sends a picture
         screen = self.canvas.create_rectangle(0, 0, 0, 0, fill="#000000", outline="")
@@ -1241,6 +1274,9 @@ class App(ControlUI):
         lock_main = self.add_text("", 17, "#ff3b3b", bold=True)
         lock_sub = self.add_text("", 11, C_TEXT)
         self._lock = {"main": lock_main, "sub": lock_sub, "shown": None}
+        self._build_pip()
+        self._build_frame_clock(name)
+        self._build_status_bar()
 
         tele_btn = RoundButton(self, "Telephoto", lambda: self.switch_lens("tele"))
         wide_btn = RoundButton(self, "Wide Angle", lambda: self.switch_lens("wide"))
@@ -1307,7 +1343,7 @@ class App(ControlUI):
             self.canvas.coords(live, w - 70, 32)
             self.canvas.coords(sched_item, w - 200, 32)
             self.canvas.coords(gal_item, w - 320, 32)
-            top, bottom = 64, h - 150
+            top, bottom = 64, h - 176
             vx1 = w - 20 - SIDE_W - 16
             self._video_area = (20, top, vx1, bottom)
             self.canvas.coords(frame_box, 20, top, vx1, bottom)
@@ -1315,9 +1351,10 @@ class App(ControlUI):
             self.canvas.coords(self.video_item, (20 + vx1) / 2, (top + bottom) / 2)
             self.canvas.coords(message, (20 + vx1) / 2, (top + bottom) / 2)
             self.canvas.itemconfigure(message, width=max(vx1 - 80, 200))
-            self.canvas.coords(lock_main, (20 + vx1) / 2, bottom + 17)
-            self.canvas.coords(lock_sub, (20 + vx1) / 2, bottom + 39)
-            layout_sensors(w, h, top, bottom)
+            self.canvas.coords(lock_main, (20 + vx1) / 2, bottom + 50)
+            self.canvas.coords(lock_sub, (20 + vx1) / 2, bottom + 72)
+            layout_sensors(w, h, top, h - 150)
+            self._layout_live_overlay()
             y = h - 62
             gap = max(150, min(210, (w - 160) / 4))
             for i, b in enumerate((tele_btn, wide_btn, snap_btn, full_btn)):
@@ -1377,6 +1414,7 @@ class App(ControlUI):
                 entry["progress"] = None
         if self._sensors and self._sensors["ip"] == ip:
             self._render_sensors()
+            self._render_status_bar()
 
     def _render_sensors(self):
         sn = self._sensors
@@ -1636,6 +1674,7 @@ class App(ControlUI):
         self.stop_stream()
         self.reader = StreamReader(self.current_ip, lens)
         self.reader.start()
+        self._start_pip()
         self.last_frame_id = -1
         self.canvas.itemconfigure(self.video_item, state="hidden")
         self._hide_tele_box()
@@ -1644,6 +1683,10 @@ class App(ControlUI):
         if self.reader:
             self.reader.stop()
             self.reader = None
+        pr = getattr(self, "_pip_reader", None)
+        if pr:
+            pr.stop()
+            self._pip_reader = None
 
     def _tick(self, gen):
         if gen != self._tick_gen or not self.reader:
@@ -1653,6 +1696,11 @@ class App(ControlUI):
         lens_name = LENSES[self.lens][0]
         self._render_sensor_age()
         self._update_lock_status()
+        self._update_frame_clock()
+        self._update_pip()
+        if int(time.time()) != getattr(self, "_bar_sec", 0):     # clock in the status bar, once a second
+            self._bar_sec = int(time.time())
+            self._render_status_bar()
         self.update_tracking_panel()
         if int(time.time()) != getattr(self, "_tl_sec", 0):      # timelapse clock, once a second
             self._tl_sec = int(time.time())
@@ -1769,6 +1817,313 @@ class App(ControlUI):
         idle = now - last
         return idle if idle > limit else 0
 
+    # ----- live screen extras: picture-in-picture, frame clock, status bar (in the style of the DWARFLAB app)
+
+    def _build_pip(self):
+        """Small view of the other lens in the top-left corner; click it to swap. The square icon turns it on/off."""
+        cv = self.canvas
+        pp = {"photo": None, "fid": -1, "drawn": 0.0}
+        pp["img"] = cv.create_image(0, 0, anchor="nw", state="hidden")
+        pp["border"] = cv.create_rectangle(0, 0, 0, 0, outline="#8a8a92", width=1, state="hidden")
+        pp["box"] = cv.create_rectangle(0, 0, 0, 0, outline=C_ACCENT_HOVER, width=2, state="hidden")
+        pp["hint"] = cv.create_text(0, 0, text="", fill=C_DIM, font=(FONT, 8), anchor="nw", state="hidden")
+        # toggle icon: a screen with a filled corner (picture-in-picture)
+        pp["icon_bg"] = cv.create_rectangle(0, 0, 0, 0, fill="#000000", outline="")
+        pp["icon"] = cv.create_rectangle(0, 0, 0, 0, outline=C_ACCENT, width=2)
+        pp["icon_in"] = cv.create_rectangle(0, 0, 0, 0, fill=C_ACCENT, outline="")
+        for k in ("img", "border", "box", "hint", "icon_bg", "icon", "icon_in"):
+            self.items.append(pp[k])
+        for k in ("img", "border", "box", "hint"):
+            cv.tag_bind(pp[k], "<Button-1>", lambda e: self.switch_lens("wide" if self.lens == "tele" else "tele"))
+        for k in ("icon_bg", "icon", "icon_in"):
+            cv.tag_bind(pp[k], "<Button-1>", lambda e: self.toggle_pip())
+        self._pip = pp
+
+    def pip_on(self):
+        return self.settings.get("pip", True)
+
+    def toggle_pip(self):
+        self.settings["pip"] = not self.pip_on()
+        self.save()
+        self._start_pip()
+        self._layout_live_overlay()
+
+    def _start_pip(self):
+        pr = getattr(self, "_pip_reader", None)
+        if pr:
+            pr.stop()
+            self._pip_reader = None
+        pp = getattr(self, "_pip", None)
+        if pp:
+            pp["fid"] = -1
+            for k in ("img", "border", "box", "hint"):
+                self.canvas.itemconfigure(pp[k], state="hidden")
+        if self.pip_on() and self.current_ip and pp:
+            self._pip_reader = StreamReader(self.current_ip, "wide" if self.lens == "tele" else "tele")
+            self._pip_reader.start()
+
+    def _pip_rect(self):
+        x0, y0, x1, y1 = self._video_area
+        pw = max(140, min(360, (x1 - x0) * 0.27))
+        return x0 + 46, y0 + 12, x0 + 46 + pw, y0 + 12 + pw * 9 / 16
+
+    def _update_pip(self):
+        pp, pr = getattr(self, "_pip", None), getattr(self, "_pip_reader", None)
+        if not pp or not pr or not getattr(self, "_video_area", None):
+            return
+        px0, py0, px1, py1 = self._pip_rect()
+        if pr.state not in ("live", "reconnecting"):
+            other = "Telephoto" if self.lens == "wide" else "Wide angle"
+            self.canvas.itemconfigure(pp["border"], state="normal")
+            self.canvas.itemconfigure(pp["hint"], state="normal", text=f"{other}: connecting...")
+            self.canvas.itemconfigure(pp["img"], state="hidden")
+            self.canvas.itemconfigure(pp["box"], state="hidden")
+            return
+        frame, fid = pr.latest()
+        now = time.time()
+        if frame is None or fid == pp["fid"] or now - pp["drawn"] < 0.2:      # at most 5 pictures a second
+            return
+        pp["fid"], pp["drawn"] = fid, now
+        fh, fw = frame.shape[:2]
+        pw, ph = int(px1 - px0), int(py1 - py0)
+        scale = min(pw / fw, ph / fh)
+        nw, nh = max(int(fw * scale), 1), max(int(fh * scale), 1)
+        small = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_AREA)
+        pp["photo"] = ImageTk.PhotoImage(Image.fromarray(cv2.cvtColor(small, cv2.COLOR_BGR2RGB)))
+        ix, iy = px0 + (pw - nw) / 2, py0 + (ph - nh) / 2
+        cv = self.canvas
+        cv.itemconfigure(pp["img"], image=pp["photo"], state="normal")
+        cv.coords(pp["img"], ix, iy)
+        cv.coords(pp["border"], ix - 1, iy - 1, ix + nw, iy + nh)
+        cv.itemconfigure(pp["border"], state="normal")
+        cv.itemconfigure(pp["hint"], state="hidden")
+        if pr.lens == "wide":                    # where the telephoto is looking, inside the wide picture
+            l, t, w, h = self._tele_box_frac(fw, fh)
+            bx0, by0 = ix + l * nw, iy + t * nh
+            cv.coords(pp["box"], bx0, by0, bx0 + max(w * nw, 6), by0 + max(h * nh, 4))
+            cv.itemconfigure(pp["box"], state="normal")
+        else:
+            cv.itemconfigure(pp["box"], state="hidden")
+        for k in ("img", "border", "box"):
+            cv.tag_raise(pp[k])
+
+    def _build_frame_clock(self, model_name):
+        """Round picture of the telescope at the edge of the live view that fills from the bottom while a
+        ring sweeps round, once per frame (exposure) - like the clock in the DWARFLAB app."""
+        cv = self.canvas
+        fc = {"model": model_name, "base": camera_picture(model_name), "key": None, "photo": None,
+              "seen": {}, "shown": False}
+        fc["disc"] = cv.create_oval(0, 0, 0, 0, fill="#0b0b0c", outline="", state="hidden")
+        fc["img"] = cv.create_image(0, 0, anchor="center", state="hidden")
+        fc["track"] = cv.create_oval(0, 0, 0, 0, outline="#2a2a2e", width=6, state="hidden")
+        fc["arc"] = cv.create_arc(0, 0, 0, 0, start=90, extent=0, style="arc", outline=C_ACCENT_HOVER, width=6,
+                                  state="hidden")
+        fc["pill"] = cv.create_polygon(0, 0, 0, 0, smooth=True, fill=C_ACCENT, outline="", state="hidden")
+        fc["text"] = cv.create_text(0, 0, text="", fill=C_ON_ACCENT, font=(FONT, 11, "bold"), state="hidden")
+        fc["label"] = cv.create_text(0, 0, text="", fill=C_TEXT, font=(FONT, 9, "bold"), state="hidden")
+        for k in ("disc", "img", "track", "arc", "pill", "text", "label"):
+            self.items.append(fc[k])
+        if fc["base"] is not None:
+            size = FRAME_CLOCK_D - 16
+            base = fc["base"].resize((size, size), Image.LANCZOS)
+            mask = Image.new("L", (size, size), 0)
+            from PIL import ImageDraw, ImageEnhance
+            ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
+            dim = ImageEnhance.Brightness(ImageEnhance.Color(base).enhance(0.15)).enhance(0.35)
+            fc["bright"], fc["dim"], fc["mask"], fc["size"] = base, dim, mask, size
+        self._fclock = fc
+
+    def _frame_clock_state(self):
+        """(fraction of the current frame done, seconds left, label, pill text, colour) or None to hide.
+        Full Control: from the telescope's 'frame started' notice and the frame counts it pushes the moment a
+        frame is done. Watch Only only reads the telescope every few seconds, so there the ring shows how far
+        the whole shoot is instead."""
+        st = self._telescope_state()
+        p = st.get("progress")
+        if not st.get("capturing"):
+            return None
+        fc = self._fclock
+        now = time.time()
+        stalled = self._shoot_stalled(st, p)
+        cur = p.get("current") if p else None
+        seen = fc["seen"].setdefault(self.current_ip, {"cur": None, "at": None, "gaps": []})
+        if cur is not None and cur != seen["cur"]:
+            if seen["cur"] is not None and cur > seen["cur"] and seen["at"]:
+                seen["gaps"] = (seen["gaps"] + [(now - seen["at"]) / (cur - seen["cur"])])[-4:]
+            seen["cur"], seen["at"] = cur, now
+        count = (f"Frame {cur + 1} of {p['total']}" if p and p.get("total") and cur is not None and cur < p["total"]
+                 else f"{cur} of {p['total']}" if p and p.get("total") else "")
+        if stalled:
+            return 0.0, None, count, "Stalled", "#f2c14e"
+        if not self.in_control(self.current_ip):
+            if p and p.get("total"):
+                frac = min(1.0, p["current"] / p["total"])
+                return frac, None, f"{p['stacked']} stacked", f"{p['current']}/{p['total']}", C_ACCENT
+            return 0.0, None, "", "Shooting", C_ACCENT
+        length = st.get("frame_len") or _parse_exposure((st.get("shoot") or {}).get("exposure"))
+        if not length and seen["gaps"]:
+            length = sorted(seen["gaps"])[len(seen["gaps"]) // 2]
+        started = max(st.get("frame_started_at") or 0, seen["at"] or 0)
+        if not length or not started:
+            return 0.0, None, count, "Shooting", C_ACCENT
+        el = now - started
+        frac = min(1.0, max(0.0, el / length))
+        left = max(0, length - el)
+        pill = "Saving" if el > length + 3 else (f"{left:.0f} s" if length >= 2 else "")
+        return frac, left, count, pill, C_ACCENT
+
+    def _update_frame_clock(self):
+        fc = getattr(self, "_fclock", None)
+        if not fc or not getattr(self, "_video_area", None):
+            return
+        cv = self.canvas
+        res = self._frame_clock_state()
+        keys = ("disc", "img", "track", "arc", "pill", "text", "label")
+        if res is None:
+            if fc["shown"]:
+                for k in keys:
+                    cv.itemconfigure(fc[k], state="hidden")
+                fc["shown"] = False
+            return
+        frac, left, label, pill, colour = res
+        cx, cy, r = fc["pos"]
+        if not fc["shown"]:
+            for k in keys:
+                cv.itemconfigure(fc[k], state="normal" if (k != "img" or fc["base"] is not None) else "hidden")
+            fc["shown"] = True
+        for k in keys:
+            cv.tag_raise(fc[k])
+        cv.itemconfigure(fc["arc"], extent=-359.9 * frac if frac > 0 else 0,
+                         state="normal" if frac > 0 else "hidden", outline=C_ACCENT_HOVER if colour == C_ACCENT else colour)
+        cv.itemconfigure(fc["pill"], fill=colour, state="normal" if pill else "hidden")
+        cv.itemconfigure(fc["text"], text=pill)
+        cv.itemconfigure(fc["label"], text=label)
+        if fc["base"] is not None:
+            size = fc["size"]
+            cut = int(round(size * (1 - frac)))
+            if fc["key"] != cut:                 # the picture fills from the bottom up
+                fc["key"] = cut
+                img = fc["dim"].copy()
+                if cut < size:
+                    img.paste(fc["bright"].crop((0, cut, size, size)), (0, cut))
+                    from PIL import ImageDraw
+                    if 0 < cut < size - 1:
+                        ImageDraw.Draw(img).line((0, cut, size, cut), fill=(44, 199, 149), width=1)
+                rgba = img.convert("RGBA")
+                rgba.putalpha(fc["mask"])
+                fc["photo"] = ImageTk.PhotoImage(rgba)
+                cv.itemconfigure(fc["img"], image=fc["photo"])
+
+    def _build_status_bar(self):
+        """One line under the live view, like the DWARFLAB app: the shoot's settings on the left;
+        temperature, battery, storage and the time on the right."""
+        cv = self.canvas
+        sb = {}
+        sb["settings"] = self.add_text("", 11, C_TEXT, bold=True, anchor="w")
+        sb["temp"] = self.add_text("", 11, C_TEXT, bold=True, anchor="e")
+        sb["batt_txt"] = self.add_text("", 11, C_TEXT, bold=True, anchor="e")
+        sb["batt_body"] = cv.create_rectangle(0, 0, 0, 0, outline=C_TEXT, width=1)
+        sb["batt_fill"] = cv.create_rectangle(0, 0, 0, 0, fill=C_TEXT, outline="")
+        sb["batt_nub"] = cv.create_rectangle(0, 0, 0, 0, fill=C_TEXT, outline="")
+        sb["sd"] = cv.create_polygon(0, 0, 0, 0, fill=C_TEXT, outline="")
+        sb["store_txt"] = self.add_text("", 11, C_TEXT, bold=True, anchor="e")
+        sb["sep"] = self.add_text("|", 11, C_DIM, anchor="e")
+        sb["clock"] = self.add_text("", 11, C_TEXT, bold=True, anchor="e")
+        self.items += [sb["batt_body"], sb["batt_fill"], sb["batt_nub"], sb["sd"]]
+        self._sbar = sb
+
+    def _text_w(self, item, fallback):
+        try:
+            b = self.canvas.bbox(item)
+            return (b[2] - b[0]) if b else fallback
+        except Exception:
+            return fallback
+
+    def _render_status_bar(self):
+        sb = getattr(self, "_sbar", None)
+        if not sb or not getattr(self, "_video_area", None):
+            return
+        cv = self.canvas
+        entry = self.sensor_cache.get(self.current_ip) or {}
+        d = entry.get("data") or {}
+        st = self._telescope_state()
+        green, yellow, red = "#2fd08a", "#f2c14e", "#ff5c5c"
+        # left: settings of the shoot (known when this app started it)
+        shoot = st.get("shoot") if self.in_control(self.current_ip) and st.get("capturing") else None
+        if shoot:
+            parts = [f"\u23f1 {shoot['exposure']} s", f"\u2600 {shoot.get('gain', '--')}"]
+            if shoot.get("filter"):
+                parts.append(shoot["filter"])
+        else:
+            parts = []
+        target = (st.get("progress") or {}).get("target") or st.get("tracking_target") if st.get("capturing") else ""
+        cv.itemconfigure(sb["settings"], text="    ".join(parts + ([target.strip()] if target else [])))
+        # right side
+        tc = d.get("temp_c", d.get("sensor_temp_c"))
+        cv.itemconfigure(sb["temp"], text=f"{tc * 9 / 5 + 32:.0f}\u00b0F" if tc is not None else "--\u00b0F",
+                         fill=C_TEXT if tc is None or tc < 45 else yellow)
+        b = d.get("battery")
+        bcol = C_TEXT if b is None else green if d.get("charging") else C_TEXT if b > 20 else red
+        cv.itemconfigure(sb["batt_txt"], text=f"{b}%" if b is not None else "--", fill=bcol)
+        free = d.get("storage_free")
+        cv.itemconfigure(sb["store_txt"], text=(f"{free:.1f}GB" if free < 10 else f"{free:.0f}GB") if free is not None
+                         else "--", fill=C_TEXT if free is None or free > 2 else red)
+        cv.itemconfigure(sb["clock"], text=datetime.now().strftime("%I:%M %p").lstrip("0"))
+        # place right to left (widths change with the numbers)
+        x0, _, x1, bottom = self._video_area
+        y = bottom + 20
+        x = x1 - 4
+        cv.coords(sb["clock"], x, y)
+        x -= self._text_w(sb["clock"], 64) + 10
+        cv.coords(sb["sep"], x, y)
+        x -= self._text_w(sb["sep"], 6) + 10
+        cv.coords(sb["store_txt"], x, y)
+        x -= self._text_w(sb["store_txt"], 44) + 5
+        cv.coords(sb["sd"], x - 10, y - 7, x - 3, y - 7, x, y - 4, x, y + 7, x - 10, y + 7)
+        x -= 22
+        cv.coords(sb["batt_txt"], x, y)
+        x -= self._text_w(sb["batt_txt"], 36) + 6
+        cv.coords(sb["batt_nub"], x - 2, y - 2, x, y + 2)
+        cv.coords(sb["batt_body"], x - 20, y - 5, x - 2, y + 5)
+        frac = max(0.0, min(1.0, (b or 0) / 100))
+        cv.coords(sb["batt_fill"], x - 18, y - 3, x - 18 + 14 * frac, y + 3)
+        cv.itemconfigure(sb["batt_fill"], fill=bcol, state="normal" if b else "hidden")
+        x -= 34
+        cv.coords(sb["temp"], x, y)
+        cv.coords(sb["settings"], x0 + 4, y)
+
+    def _layout_live_overlay(self):
+        if not getattr(self, "_video_area", None):
+            return
+        x0, y0, x1, y1 = self._video_area
+        cv = self.canvas
+        pp = getattr(self, "_pip", None)
+        if pp:
+            for k in ("icon_bg", "icon", "icon_in"):
+                cv.tag_raise(pp[k])
+            cv.coords(pp["icon_bg"], x0 + 6, y0 + 10, x0 + 38, y0 + 36)
+            cv.coords(pp["icon"], x0 + 10, y0 + 14, x0 + 34, y0 + 32)
+            cv.coords(pp["icon_in"], x0 + 12, y0 + 16, x0 + 22, y0 + 23)
+            cv.itemconfigure(pp["icon_in"], state="normal" if self.pip_on() else "hidden")
+            px0, py0, px1, py1 = self._pip_rect()
+            cv.coords(pp["hint"], px0 + 6, py0 + 6)
+            cv.coords(pp["border"], px0, py0, px1, py1)
+            pp["fid"] = -1
+        fc = getattr(self, "_fclock", None)
+        if fc:
+            r = FRAME_CLOCK_D / 2
+            cx, cy = x1 - 22 - r, y1 - 30 - r
+            fc["pos"] = (cx, cy, r)
+            cv.coords(fc["disc"], cx - r, cy - r, cx + r, cy + r)
+            cv.coords(fc["track"], cx - r + 3, cy - r + 3, cx + r - 3, cy + r - 3)
+            cv.coords(fc["arc"], cx - r + 3, cy - r + 3, cx + r - 3, cy + r - 3)
+            cv.coords(fc["img"], cx, cy)
+            pw, ph = 70, 24
+            cv.coords(fc["pill"], *_round_points(cx - pw / 2, cy + r - ph / 2 + 2, cx + pw / 2, cy + r + ph / 2 + 2, 11))
+            cv.coords(fc["text"], cx, cy + r + 2)
+            cv.coords(fc["label"], cx, cy - r - 12)
+        self._render_status_bar()
+
     def flash_photo(self, text):
         """Brief white flash around the live picture, then PHOTO TAKEN under it for a few seconds."""
         self._photo_flash = {"until": time.time() + 5, "text": text}
@@ -1778,7 +2133,7 @@ class App(ControlUI):
             self.canvas.itemconfigure(box, outline="#ffffff", width=6)
             self.canvas.tag_raise(box)
             self.root.after(180, lambda: self.canvas.itemconfigure(box, outline="#c9d6ff", width=4))
-            self.root.after(380, lambda: self.canvas.itemconfigure(box, outline=C_LINE, width=1))
+            self.root.after(380, lambda: self.canvas.itemconfigure(box, outline="#1c1c20", width=1))
         self._update_lock_status()
 
     def _draw_frame(self, frame):

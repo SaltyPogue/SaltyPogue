@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.23
+DEEP SKY DWARF  2.24
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -39,6 +39,9 @@ PLAN A NIGHT (no telescope needed)
 On the home screen, click "Plan a Night", then "+ New Plan".
   * Pick which telescope it's for (DWARF mini or DWARF 3) and the night
     (tonight up to six nights ahead).
+  * The schedule is named after the night and the telescope, e.g.
+    "Dec 11 Dwarf3" or "Jan 10 Mini", and follows along if you change
+    either. Type your own name to keep it.
   * Add targets with "+ Stellarium selection" (whatever is selected in
     Stellarium right now) or "+ Add target" (Atlas: Messier list,
     Stellarium search, typed coordinates). Set times, exposure, gain,
@@ -75,6 +78,20 @@ WATCH ONLY (default)
   On the Wide Angle view a gold box marks what the telephoto will see
   (worked out from the two lenses; the telescope's own position is used
   when it sends one).
+
+LIVE SCREEN (laid out like the DWARFLAB app)
+  * Top-left: a small view of the other lens (the wide angle shows where
+    the telephoto is pointing). Click it to swap lenses; the small square
+    icon to its left turns it on and off (remembered).
+  * Bottom-right while shooting: the frame clock - a picture of your
+    telescope that fills from the bottom while the ring sweeps round,
+    once per exposure, with the seconds left. In Full Control it follows
+    each frame; in Watch Only (which only checks the telescope every
+    30 s) the ring shows how far the whole shoot is instead.
+    The pictures are in the camera_pictures folder (dwarf3.png, mini.png).
+  * Under the picture: the shoot's exposure, gain and filter on the left
+    (known when this app started the shoot); temperature, battery,
+    storage and the time on the right.
 
 FULL CONTROL
   This PC drives the telescope. The telescope accepts only one controller,

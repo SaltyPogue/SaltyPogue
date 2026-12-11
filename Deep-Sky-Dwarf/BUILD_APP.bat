@@ -37,6 +37,8 @@ if exist "App" rmdir /s /q "App"
 robocopy "dist\Deep Sky Dwarf" "App" /E /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 goto :fail
 if not exist "App\Deep Sky Dwarf.exe" goto :fail
+rem the telescope pictures for the frame clock on the live screen (optional, kept next to the program)
+if exist "camera_pictures" robocopy "camera_pictures" "App\camera_pictures" /E /NFL /NDL /NJH /NJS /NP >nul
 rmdir /s /q build >nul 2>&1
 rmdir /s /q dist >nul 2>&1
 del /q "Deep Sky Dwarf.spec" >nul 2>&1

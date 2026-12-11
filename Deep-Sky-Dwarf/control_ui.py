@@ -8,6 +8,7 @@ Mixed into the App class in dwarf_viewer.py (uses its canvas, event queue and he
 import io
 import math
 import os
+import re
 import threading
 import time
 import tkinter as tk
@@ -1582,9 +1583,23 @@ class ControlUI:
         head = tk.Frame(d, bg=C_PANEL)
         head.pack(fill="x", padx=16, pady=(14, 6))
         self.lbl(head, "Schedule name", 11, C_TEXT, True).pack(side="left")
-        default_name = (plan or {}).get("name") or (existing["name"] if existing else
-                                                    datetime.now().strftime("Night of %b %d"))
+        def auto_name():
+            first = min((t["start"] for t in tasks if t.get("start")), default=None)
+            return dp.auto_name(model_of(), first)
+        initial = (plan or {}).get("name") or (existing["name"] if existing else None)
+        default_name = initial or auto_name()
+        # the name follows the night and the telescope until it's typed over
+        auto = {"last": default_name if not initial or re.match(dp.AUTO_NAME_RE, initial) else None}
         name_e = self.entry(head, 24, default_name)
+
+        def refresh_name():
+            cur = name_e.get().strip()
+            if not cur or (auto["last"] is not None and cur == auto["last"]):
+                new = auto_name()
+                name_e.delete(0, "end")
+                name_e.insert(0, new)
+                auto["last"] = new
+        model_v.trace_add("write", lambda *a: refresh_name())
         name_e.pack(side="left", padx=8, ipady=2)
         if plan_mode:
             self.lbl(head, "For", 11, C_TEXT, True).pack(side="left", padx=(8, 4))
@@ -1704,6 +1719,7 @@ class ControlUI:
                 i = tasks.index(select)
                 lb.selection_set(i)
                 load(i)
+            refresh_name()
 
         def load(i):
             sel["i"] = i
