@@ -722,7 +722,7 @@ class ControlSession:
 
     def calibrate(self):
         self.ensure_astro()
-        self.ok("calibrate", timeout=300, what="Calibration")
+        self._busy_retry(lambda: self.ok("calibrate", timeout=300, what="Calibration"))
 
     def _locked(self, name):
         # a successful GoTo leaves the telescope tracking the target (it also reports this itself)

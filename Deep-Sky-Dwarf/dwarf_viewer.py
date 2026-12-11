@@ -55,7 +55,7 @@ from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.20"
+APP_VERSION = "2.21"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -281,6 +281,63 @@ def merge_scan(cameras, macs, found, found_macs):
 
 # --------------------------------------------------------------------------- video
 
+def _jpeg_parts(resp, halt):
+    """Complete JPEG pictures from an HTTP response: a multipart (MJPEG) stream, or a single image.
+    Uses each part's Content-Length when given; otherwise the bytes between the JPEG start and end markers.
+    A picture that isn't complete when the connection ends is dropped, never shown half-done."""
+    ctype = resp.headers.get("Content-Type", "")
+    if "multipart" not in ctype.lower():
+        n = resp.headers.get("Content-Length")
+        data = resp.read(int(n)) if n and n.isdigit() else resp.read()
+        data = data.rstrip(b"\r\n")
+        if data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9") and (not n or len(data) >= int(n) - 2):
+            yield data
+        return
+    buf = b""
+    while not halt.is_set():
+        # part headers
+        while b"\r\n\r\n" not in buf:
+            chunk = resp.read1(65536) if hasattr(resp, "read1") else resp.read(4096)
+            if not chunk:
+                return
+            buf += chunk
+            if len(buf) > 1 << 16 and b"\xff\xd8" in buf:      # no headers at all: raw JPEGs back to back
+                break
+        head, sep, rest = buf.partition(b"\r\n\r\n")
+        length = None
+        for line in head.split(b"\r\n"):
+            k, _, v = line.partition(b":")
+            if k.strip().lower() == b"content-length" and v.strip().isdigit():
+                length = int(v.strip())
+        if length is not None:
+            while len(rest) < length:
+                chunk = resp.read1(1 << 20) if hasattr(resp, "read1") else resp.read(65536)
+                if not chunk:
+                    return                                       # cut off: drop the partial picture
+                rest += chunk
+            jpg, buf = rest[:length], rest[length:]
+            if jpg.startswith(b"\xff\xd8") and jpg.rstrip(b"\r\n").endswith(b"\xff\xd9"):
+                yield jpg.rstrip(b"\r\n")
+            continue
+        # no length: read up to the end marker that is followed by the next boundary (or the stream end)
+        data = rest
+        while True:
+            s0 = data.find(b"\xff\xd8")
+            e = data.find(b"\xff\xd9\r\n--", s0 + 2) if s0 >= 0 else -1
+            if e >= 0:
+                yield data[s0:e + 2]
+                buf = data[e + 4:]
+                break
+            chunk = resp.read1(1 << 20) if hasattr(resp, "read1") else resp.read(65536)
+            if not chunk:
+                s0 = data.find(b"\xff\xd8")
+                tail = data[s0:].rstrip(b"\r\n") if s0 >= 0 else b""
+                if tail.endswith(b"\xff\xd9"):
+                    yield tail
+                return
+            data += chunk
+
+
 class StreamReader(threading.Thread):
     """Reads a lens's live view in the background, keeps only the newest frame, reconnects by itself.
     Tries, in turn: RTSP over TCP, the HTTP JPEG stream (port 8092), RTSP over UDP - and sticks with
@@ -314,13 +371,70 @@ class StreamReader(threading.Thread):
         with self._lock:
             return self.frame, self.frame_id
 
+    def _show(self, img):
+        self.last_frame_time = time.time()
+        with self._lock:
+            self.frame = img
+            self.frame_id += 1
+        self.state = "live"
+        self.failures = 0
+
+    def _http_jpeg(self, url, read_wait, log):
+        """The telescope's HTTP JPEG stream, read here instead of by FFmpeg. While stacking, a DWARF 3 sends one
+        full 4K stacked picture per connection and closes it; FFmpeg showed such a picture before it had all
+        arrived (the missing part came out green). Here a picture is shown only once all of it is in.
+        Returns True if any picture arrived."""
+        got_any = False
+        while not self._halt.is_set():
+            try:
+                resp = urllib.request.urlopen(url, timeout=read_wait)
+            except Exception:
+                return got_any
+            try:
+                for jpg in _jpeg_parts(resp, self._halt):
+                    img = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
+                    if img is None:
+                        continue
+                    if not got_any:
+                        log.write(f"video {self.lens}: LIVE via HTTP JPEG ({img.shape[1]}x{img.shape[0]})")
+                        self.source_name = "HTTP JPEG"
+                    got_any = True
+                    self._show(img)
+            except Exception:
+                pass
+            finally:
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+            if not got_any:
+                return False
+            # one picture per connection (stacking): ask again shortly, keep the last picture meanwhile
+            if time.time() - self.last_frame_time > read_wait:
+                return got_any
+            self._halt.wait(1.0)
+        return got_any
+
     def run(self):
         log = dc_log()
         idx = 0
         while not self._halt.is_set():
             url, opts, name, read_wait = self.sources[idx % len(self.sources)]
-            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = opts
             log.write(f"video {self.lens}: trying {name}  {url}")
+            if name == "HTTP JPEG":
+                got_any = self._http_jpeg(url, read_wait, log)
+                if not got_any:
+                    log.write(f"video {self.lens}: HTTP JPEG gave no picture")
+                    self.failures += 1
+                    idx += 1
+                    self.state = self._after_loss()
+                    self._halt.wait(1.0)
+                else:
+                    log.write(f"video {self.lens}: HTTP JPEG stopped; reconnecting")
+                    self.state = self._after_loss()
+                    self._halt.wait(1.5)
+                continue
+            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = opts
             try:
                 cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG,
                                        [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000,
