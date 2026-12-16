@@ -63,8 +63,105 @@ FILTERS = [("Astro Filter", 1, "Astro (broadband)"), ("Duo-Band Filter", 2, "Duo
 FILTERS_DWARF3 = [("VIS Filter", 0, "VIS (daylight)")] + FILTERS
 
 
+# Models: what the telescope calls itself in its messages (device_id) -> our short key and display name.
+# 1 DWARF II, 2 DWARF 3, 4 DWARF mini (field-confirmed). The Draco is newer than any published table, so any
+# other number is taken as a Draco; the name from its web server (deviceInfo) confirms it when it answers.
+DEVICE_MODELS = {1: "dwarf3", 2: "dwarf3", 4: "mini"}
+MODEL_NAMES = {"dwarf3": "DWARF 3", "mini": "DWARF mini", "draco": "Draco"}
+
+
+def model_key(name):
+    """'DWARF mini' / 'DWARF 3' / 'Draco' (any spelling) -> 'mini' / 'dwarf3' / 'draco'."""
+    n = str(name or "").lower()
+    return "draco" if "draco" in n else "mini" if "mini" in n else "dwarf3"
+
+
+# Exposure / gain / filter lists the telescope itself reports (web server, port 8082), per model, kept between
+# runs. Used before the built-in tables, so a new model (Draco: up to 300 s) or a firmware update needs no
+# code change.
+LIVE_TABLES = {}
+
+
+def _tables_path():
+    folder = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "DWARF Live Viewer")
+    return os.path.join(folder, "telescope_tables.json")
+
+
+def _load_tables():
+    try:
+        with open(_tables_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+        for k, v in data.items():
+            LIVE_TABLES[k] = {"exposures": [tuple(x) for x in v.get("exposures") or []],
+                              "gains": list(v.get("gains") or []),
+                              "filters": [tuple(x) for x in v.get("filters") or []]}
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def _save_tables():
+    try:
+        os.makedirs(os.path.dirname(_tables_path()), exist_ok=True)
+        with open(_tables_path(), "w", encoding="utf-8") as fh:
+            json.dump(LIVE_TABLES, fh, indent=1)
+    except OSError:
+        pass
+
+
+_load_tables()
+
+
+def parse_param_tables(payload):
+    """The telephoto's astro settings from POST /shootingMode/getParamAndSetting {"modeId": 2}:
+    {"exposures": [(name, index)], "gains": [int], "filters": [(name, index, label)]} - only what was found."""
+    data = (payload or {}).get("data") if isinstance(payload, dict) else None
+    out = {}
+    for cam in (data or {}).get("cameraParams") or []:
+        if cam.get("cameraId") not in (0, None):
+            continue
+        sp = cam.get("specialParams") or {}
+        exps = []
+        for v in ((sp.get("exp") or {}).get("values") or []):
+            name = str(v.get("name", "")).strip().rstrip("s\"").strip()
+            try:
+                secs = float(name.split("/")[0]) / float(name.split("/")[1]) if "/" in name else float(name)
+            except (ValueError, ZeroDivisionError):
+                continue
+            if secs >= 1 and isinstance(v.get("value"), int):
+                exps.append((name if "." not in name else name.rstrip("0").rstrip("."), v["value"]))
+        if exps:
+            out["exposures"] = exps
+        g = sp.get("gain") or {}
+        gains = [v.get("value") for v in (g.get("values") or []) if isinstance(v.get("value"), int)]
+        if not gains and isinstance(g.get("minValue"), int) and isinstance(g.get("maxValue"), int):
+            step = g.get("step") or 10
+            gains = list(range(g["minValue"], g["maxValue"] + 1, step))
+        if gains:
+            out["gains"] = [x for x in gains if x >= 0]
+        for gp in cam.get("generalParams") or []:
+            nm = str(gp.get("name", "")).lower()
+            vals = gp.get("values") or []
+            if ("filter" in nm or "ircut" in nm) and vals:
+                fl = []
+                for v in vals:
+                    label = str(v.get("name", "")).strip()
+                    if not label or "dark" in label.lower() or not isinstance(v.get("value"), int):
+                        continue
+                    fl.append((label if "filter" in label.lower() else label + " Filter", v["value"], label))
+                if fl:
+                    out["filters"] = fl
+    return out
+
+
 def filters_for(model):
+    live = (LIVE_TABLES.get(model) or {}).get("filters")
+    if live:
+        return live
     return FILTERS_DWARF3 if model == "dwarf3" else FILTERS
+
+
+def gains_for(model):
+    return (LIVE_TABLES.get(model) or {}).get("gains") or GAINS
 
 
 # General (photo) mode, telephoto. Exposure = index in the DWARF exposure table, gain = shown value.
@@ -84,7 +181,11 @@ PLANETS = [("Moon", 8), ("Mercury", 1), ("Venus", 2), ("Mars", 3), ("Jupiter", 4
 
 
 def exposures_for(model):
-    return EXPOSURES + (EXPOSURES_MINI_EXTRA if model == "mini" else [])
+    live = (LIVE_TABLES.get(model) or {}).get("exposures")
+    if live:
+        return live
+    # the Draco goes to 300 s; until it has told us its own list, offer what's known to work (to 180 s)
+    return EXPOSURES + (EXPOSURES_MINI_EXTRA if model in ("mini", "draco") else [])
 
 
 def gain_index(gain):
@@ -96,6 +197,8 @@ P_ASTRO_EXPOSURE = 0x0201000000000001
 P_ASTRO_GAIN = 0x0201000000000002
 P_ASTRO_IR_FILTER = 0x020100000000000D
 P_ASTRO_STACK_COUNT = 0x0202000000000010
+P_ASTRO_MOSAIC_COUNT = 0x0202000000000011      # frames per mosaic panel (stackCount + 1, field-confirmed)
+MOSAIC_SCALES = [100, 110, 120, 130, 140, 150, 160, 170, 180]   # 1.0x - 1.8x of one telephoto frame per side
 # general (photo) mode - from network captures of the official app (dwarf_python_api, MIGRATION_V3.md)
 P_PHOTO_EXPOSURE = 0x0101000000000001     # tele; mode 0 = auto, 1 = manual
 P_PHOTO_GAIN = 0x0101000000000002
@@ -121,6 +224,7 @@ C = {
     "set_exposure": (15, 16700), "set_gain": (15, 16701), "set_int_param": (15, 16703),
     "set_ircut": (1, 10031),
     "eq_start": (3, 11018), "eq_stop": (3, 11019),
+    "start_mosaic": (3, 11031),
     "photo_tele": (1, 10002), "photo_wide": (2, 12022),
     "timelapse_start_tele": (1, 10033), "timelapse_stop_tele": (1, 10034),
     "timelapse_start_wide": (2, 12025), "timelapse_stop_wide": (2, 12026),
@@ -135,7 +239,8 @@ STEP_TEXT = {"set_time": "setting the clock", "set_tz": "setting the time zone",
              "goto_solar": "GoTo", "start_capture": "starting the shoot", "sched_get_all": "reading schedules",
              "sched_sync": "sending the schedule", "sched_delete": "deleting the schedule",
              "astro_af": "autofocusing", "go_live": "finishing the last shoot",
-             "eq_start": "checking the EQ alignment", "eq_stop": "stopping the EQ check"}
+             "eq_start": "checking the EQ alignment", "eq_stop": "stopping the EQ check",
+             "start_mosaic": "starting the mosaic"}
 
 SILENT_TEXT = ("The telescope accepted the connection but isn't answering anything (the live picture can still "
                "work while this happens).\n\n"
@@ -252,6 +357,7 @@ class ControlSession:
         self.ws = None
         self.alive = False
         self.device_id = None          # 2 = DWARF 3, 4 = DWARF mini (as reported by the scope)
+        self.model_hint = None         # from the telescope's web server name, e.g. "draco"
         self._send_lock = threading.Lock()
         self._waiters = {}             # cmd -> [event, result]
         self._wlock = threading.Lock()
@@ -317,7 +423,42 @@ class ControlSession:
 
     @property
     def model(self):
-        return "mini" if self.device_id == 4 else "dwarf3"
+        if self.model_hint:
+            return self.model_hint
+        if self.device_id is None:
+            return "dwarf3"
+        return DEVICE_MODELS.get(self.device_id, "draco")
+
+    def learn_tables(self):
+        """Ask the telescope's web server (port 8082) for its name and its astro exposure / gain / filter
+        lists, and keep them for this model. Best effort: older firmware may not answer."""
+        import urllib.request
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            req = urllib.request.Request(f"http://{self.ip}:8082/deviceInfo", data=b"", method="POST")
+            with opener.open(req, timeout=4) as r:
+                info = (json.loads(r.read().decode("utf-8", "replace")) or {}).get("data") or {}
+            name = str(info.get("deviceName") or "")
+            if "draco" in name.lower():
+                self.model_hint = "draco"
+            # never log the whole reply: it holds the Wi-Fi password
+            self.log.write(f"   device info: name {name!r}, deviceId {info.get('deviceId')} -> {self.model}")
+        except Exception as e:
+            self.log.write(f"   device info not available ({e})")
+        try:
+            body = json.dumps({"modeId": 2}).encode()
+            req = urllib.request.Request(f"http://{self.ip}:8082/shootingMode/getParamAndSetting", data=body,
+                                         headers={"Content-Type": "application/json"}, method="POST")
+            with opener.open(req, timeout=5) as r:
+                tables = parse_param_tables(json.loads(r.read().decode("utf-8", "replace")))
+            if tables:
+                LIVE_TABLES[self.model] = {**LIVE_TABLES.get(self.model, {}), **tables}
+                _save_tables()
+            self.log.write(f"   settings lists from the telescope: "
+                           + ", ".join(f"{k} {len(v)}" for k, v in tables.items()) if tables else
+                           "   settings lists: none reported (using the built-in ones)")
+        except Exception as e:
+            self.log.write(f"   settings lists not available ({e})")
 
     # ---------- low level
 
@@ -402,7 +543,7 @@ class ControlSession:
         if True:
             self.log.write(f"<< {CMD_NAMES.get(cmd, cmd)} (cmd {cmd}, type {pkt['type']}, device {pkt.get('device_id')}, "
                            f"{len(data)} bytes)")
-        if pkt.get("device_id") in (1, 2, 3, 4, 5) and self.device_id is None:
+        if isinstance(pkt.get("device_id"), int) and 0 < pkt["device_id"] < 64 and self.device_id is None:
             self.device_id = pkt["device_id"]
         f = _parse(data) if data else {}
         changed = None
@@ -844,35 +985,53 @@ class ControlSession:
             exp = float(str((self.state.get("shoot") or {}).get("exposure") or "").split("/")[-1]) or None
         except ValueError:
             exp = None
-        return max(STALL_SECONDS, 2 * exp + 120) if exp else STALL_SECONDS
+        limit = max(STALL_SECONDS, 2 * exp + 120) if exp else STALL_SECONDS
+        if (self.state.get("progress") or {}).get("panels") or (self.state.get("shoot") or {}).get("mosaic"):
+            limit += 300            # a mosaic moves, plate-solves and refocuses between panels
+        return limit
 
-    def set_capture_settings(self, exposure_name, gain, filter_index, frames):
+    def set_capture_settings(self, exposure_name, gain, filter_index, frames, mosaic=None):
+        """mosaic: (width %, height %) of one telephoto frame, e.g. (180, 100); frames are then per panel."""
         self.ensure_astro()
         fname = next((n.replace(" Filter", "") for n, i, _ in filters_for(self.model) if i == int(filter_index)), "")
-        self.state["shoot"] = {"exposure": exposure_name, "frames": frames, "gain": int(gain), "filter": fname}
+        self.state["shoot"] = {"exposure": exposure_name, "frames": frames, "gain": int(gain), "filter": fname,
+                               "mosaic": mosaic}
         idx = dict(exposures_for(self.model)).get(str(exposure_name))
         if idx is None:
             raise ControlError(f"{exposure_name} s isn't available on this telescope.")
         self.ok("set_exposure", f_int(1, P_ASTRO_EXPOSURE) + f_int(2, 1) + f_int(3, idx), what="Setting exposure")
         self.ok("set_gain", f_int(1, P_ASTRO_GAIN) + f_int(2, 1) + f_int(3, int(gain)), what="Setting gain")
         self.ok("set_int_param", f_int(1, P_ASTRO_IR_FILTER) + f_int(2, int(filter_index)), what="Setting filter")
-        self.ok("set_int_param", f_int(1, P_ASTRO_STACK_COUNT) + f_int(2, int(frames)), what="Setting frame count")
+        if mosaic:
+            self.ok("set_int_param", f_int(1, P_ASTRO_MOSAIC_COUNT) + f_int(2, int(frames)),
+                    what="Setting frames per mosaic panel")
+        else:
+            self.ok("set_int_param", f_int(1, P_ASTRO_STACK_COUNT) + f_int(2, int(frames)), what="Setting frame count")
 
     def start_capture(self, filter_index):
         return self._busy_retry(lambda: self._start_capture(filter_index))
 
-    def _start_capture(self, filter_index):
+    def start_mosaic(self, filter_index, width, height):
+        """Mosaic around where the telescope points now (do a GoTo first): width / height in % of one
+        telephoto frame, 100-180. The telescope works out the panels (2 per side above 100 %) and stitches them."""
+        width, height = int(width), int(height)
+        if not (100 <= width <= 180 and 100 <= height <= 180) or (width == 100 and height == 100):
+            raise ControlError("A mosaic needs a width or height above 1.0x (up to 1.8x).")
+        payload = f_int(1, width) + f_int(2, height) + f_int(3, 0) + f_int(4, int(filter_index))
+        return self._busy_retry(lambda: self._start_capture(filter_index, "start_mosaic", payload))
+
+    def _start_capture(self, filter_index, cmd_name="start_capture", payload=None):
         """Start live stacking. Done as soon as the telescope replies OR reports that it is shooting:
         a DWARF mini starts but may never answer this command (field log, Dec 2026)."""
         self.state.pop("progress", None)
-        module, cmd = C["start_capture"]
+        module, cmd = C[cmd_name]
         ev = threading.Event()
         slot = [ev, None]
         with self._wlock:
             self._waiters[cmd] = slot
         sent_at = time.time()
         try:
-            self.send_nowait("start_capture", f_int(1, int(filter_index)))
+            self.send_nowait(cmd_name, payload if payload is not None else f_int(1, int(filter_index)))
             deadline = sent_at + 15
             while time.time() < deadline:
                 if ev.wait(0.25):
@@ -883,7 +1042,7 @@ class ControlSession:
             if not self.alive:
                 raise ControlError("Lost the connection to the telescope.")
             if slot[1] is None:
-                self.log.write("!! no reply to start_capture and no shooting notice after 15 s")
+                self.log.write(f"!! no reply to {cmd_name} and no shooting notice after 15 s")
                 raise ControlError("The telescope didn't answer in time (starting the shoot).")
             code = slot[1][0]
             if code != 0:
@@ -1023,13 +1182,16 @@ def minute(ts):
 
 
 def build_task(t, model):
-    """t: {name, ra (hours), dec, start, end (epoch s), exposure (name), gain, filter_index, frames}"""
+    """t: {name, ra (hours), dec, start, end (epoch s), exposure (name), gain, filter_index, frames,
+    mosaic: optional (width %, height %) 100-180 - frames are then per panel}"""
     idx = dict(exposures_for(model)).get(str(t["exposure"]))
     if idx is None:
         raise ControlError(f"{t['exposure']} s isn't available on this telescope ({t['name']}).")
     if int(t["filter_index"]) not in [f[1] for f in filters_for(model)]:
         raise ControlError(f"{t['name']}: that filter isn't on this telescope.")
-    fname = next((f[0] for f in FILTERS_DWARF3 if f[1] == int(t["filter_index"])), "Astro Filter")
+    fname = next((f[0] for f in filters_for(model) if f[1] == int(t["filter_index"])), "Astro Filter")
+    mw, mh = (t.get("mosaic") or (100, 100))
+    mosaic = (int(mw), int(mh)) != (100, 100)
     return {
         "name": t["name"], "wellknownName": t.get("common") or t["name"],
         "ra": float(t["ra"]), "dec": float(t["dec"]),
@@ -1038,7 +1200,8 @@ def build_task(t, model):
         "gainIndex": gain_index(t["gain"]), "gainName": str(int(t["gain"])),
         "count": int(t["frames"]), "stacked": None,
         "filterModeIndex": int(t["filter_index"]), "filterModeName": fname,
-        "isMosaicMode": False, "horizontalScale": 100, "verticalScale": 100, "rotation": -1,
+        "isMosaicMode": mosaic, "horizontalScale": int(mw) if mosaic else 100,
+        "verticalScale": int(mh) if mosaic else 100, "rotation": -1,
         "atlasSortTypeValue": 0, "cometQueryName": "",
     }
 

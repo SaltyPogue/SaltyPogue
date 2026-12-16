@@ -19,6 +19,7 @@ from PIL import Image, ImageTk
 
 import dwarf_album as dal
 import dwarf_atlas as da
+import dwarf_status as dst
 import dwarf_control as dc
 import dwarf_errors
 import dwarf_plans as dp
@@ -353,6 +354,8 @@ class ControlUI:
                     else:
                         step("Switching to astro mode...")
                         cs.enter_astro_mode()
+                    step("Reading the telescope's settings lists...")
+                    cs.learn_tables()
                     return cs
                 except dc.TelescopeSilent:
                     cs.close()
@@ -379,7 +382,7 @@ class ControlUI:
                 self.restart_poller()
                 return
             self.control, self.control_ip = res, ip
-            self.cameras[ip] = "DWARF mini" if res.model == "mini" else "DWARF 3"
+            self.cameras[ip] = dc.MODEL_NAMES.get(res.model, "DWARF 3")
             self.set_panel_note("")
             self.refresh_mode()
             self._on_status(ip, dict(res.state), time.time())
@@ -392,7 +395,7 @@ class ControlUI:
     # ----- plans made on this PC, sent when the telescope is connected
 
     def default_plan_model(self):
-        models = {"mini" if "mini" in n.lower() else "dwarf3" for n in self.cameras.values() if "DWARF" in n}
+        models = {dc.model_key(n) for n in self.cameras.values() if "dwarf" in n.lower() or "draco" in n.lower()}
         return models.pop() if len(models) == 1 else "dwarf3"
 
     def push_ready_plans(self, ip, only=None, then=None):
@@ -569,8 +572,9 @@ class ControlUI:
             p = data.get("progress")
             if data.get("capturing") and p:
                 tot = f" of {p['total']}" if p["total"] else ""
+                pan = dst.panel_text(p)
                 P["shoot_status"].configure(text=f"Shooting {p.get('target') or ''}: {p['current']}{tot} frames, "
-                                                 f"{p['stacked']} stacked", fg=C_WARN)
+                                                 f"{p['stacked']} stacked" + (f" ({pan})" if pan else ""), fg=C_WARN)
             elif data.get("capturing"):
                 P["shoot_status"].configure(text="Shooting...", fg=C_WARN)
             elif kind == "capture" and not getattr(self, "_stopping_shoot", False) and \
@@ -1101,14 +1105,28 @@ class ControlUI:
         P["exp_menu_holder"] = tk.Frame(grid, bg=C_PANEL)
         P["exp_menu_holder"].grid(row=0, column=1, sticky="w", padx=6)
         self.lbl(grid, "Gain", 10, C_TEXT).grid(row=1, column=0, sticky="w", pady=3)
-        self.option(grid, P["gain_var"], [str(g) for g in dc.GAINS], 8).grid(row=1, column=1, sticky="w", padx=6)
+        P["gain_menu_holder"] = tk.Frame(grid, bg=C_PANEL)
+        P["gain_menu_holder"].grid(row=1, column=1, sticky="w", padx=6)
         self.lbl(grid, "Filter", 10, C_TEXT).grid(row=2, column=0, sticky="w", pady=3)
         P["filter_menu_holder"] = tk.Frame(grid, bg=C_PANEL)
         P["filter_menu_holder"].grid(row=2, column=1, sticky="w", padx=6)
-        self.lbl(grid, "Frames", 10, C_TEXT).grid(row=3, column=0, sticky="w", pady=3)
+        P["frames_lbl"] = self.lbl(grid, "Frames", 10, C_TEXT)
+        P["frames_lbl"].grid(row=3, column=0, sticky="w", pady=3)
         sp = tk.Spinbox(grid, from_=1, to=9999, textvariable=P["frames_var"], width=8, font=(FONT, 11), bg=C_FIELD,
                         fg=C_TEXT, buttonbackground=C_BTN, relief="flat", insertbackground=C_TEXT)
         sp.grid(row=3, column=1, sticky="w", padx=6)
+        # mosaic: how much bigger than one telephoto frame, per side (the telescope shoots and stitches the panels)
+        self.lbl(grid, "Mosaic", 10, C_TEXT).grid(row=4, column=0, sticky="w", pady=3)
+        mrow = tk.Frame(grid, bg=C_PANEL)
+        mrow.grid(row=4, column=1, sticky="w", padx=6)
+        scales = [f"{v / 100:.1f}x" for v in dc.MOSAIC_SCALES]
+        P["mos_w"], P["mos_h"] = tk.StringVar(value="1.0x"), tk.StringVar(value="1.0x")
+        self.lbl(mrow, "W", 9, C_DIM).pack(side="left")
+        self.option(mrow, P["mos_w"], scales, 5).pack(side="left", padx=(2, 6))
+        self.lbl(mrow, "H", 9, C_DIM).pack(side="left")
+        self.option(mrow, P["mos_h"], scales, 5).pack(side="left", padx=2)
+        for v in (P["mos_w"], P["mos_h"]):
+            v.trace_add("write", lambda *a: self._update_estimate())
         P["est"] = self.lbl(f, "", 9, C_DIM)
         P["est"].pack(**pad)
         for v in (P["exp_var"], P["frames_var"]):
@@ -1240,7 +1258,8 @@ class ControlUI:
         P = self._panel
         cam = "wide" if P["ph_cam"].get() == "Wide Angle" else "tele"
         fname = P["ph_filter"].get()
-        fidx = next((x[1] for x in dc.FILTERS_DWARF3 if x[2] == fname), None)
+        model = self.control.model if self.control else "dwarf3"
+        fidx = next((x[1] for x in dc.filters_for(model) if x[2] == fname), None)
         return dict(camera=cam, exposure=P["ph_exp"].get(), gain=P["ph_gain"].get(),
                     filter_index=fidx if cam == "tele" else None)
 
@@ -1327,6 +1346,21 @@ class ControlUI:
                  f"of {total // 60} min" if total else "until stopped"]
         return "   \u00b7   ".join(parts)
 
+    @staticmethod
+    def _fidx(model, label):
+        fl = dc.filters_for(model)
+        return next((x[1] for x in fl if x[2] == label), fl[0][1])
+
+    @staticmethod
+    def _flabel(model, idx):
+        fl = dc.filters_for(model)
+        return next((x[2] for x in fl if x[1] == idx), fl[0][2])
+
+    @staticmethod
+    def mosaic_panels(w, h):
+        """Panels the telescope shoots for a mosaic of w x h % (2 per side above 100 %)."""
+        return (2 if int(w) > 100 else 1) * (2 if int(h) > 100 else 1)
+
     def _refresh_shoot_options(self):
         P = self._panel
         holder = P["exp_menu_holder"]
@@ -1336,13 +1370,23 @@ class ControlUI:
         for w in holder.winfo_children():
             w.destroy()
         holder._model = model
-        self.option(holder, P["exp_var"], [n for n, _ in dc.exposures_for(model)], 8).pack()
+        exps = [n for n, _ in dc.exposures_for(model)]
+        if P["exp_var"].get() not in exps:
+            P["exp_var"].set("30" if "30" in exps else exps[0])
+        self.option(holder, P["exp_var"], exps, 8).pack()
+        gh = P["gain_menu_holder"]
+        for w in gh.winfo_children():
+            w.destroy()
+        gains = [str(g) for g in dc.gains_for(model)]
+        if P["gain_var"].get() not in gains:
+            P["gain_var"].set("80" if "80" in gains else gains[len(gains) // 3])
+        self.option(gh, P["gain_var"], gains, 8).pack()
         fh = P["filter_menu_holder"]
         for w in fh.winfo_children():
             w.destroy()
         names = [x[2] for x in dc.filters_for(model)]
         if P["filter_var"].get() not in names:
-            P["filter_var"].set(dc.FILTERS[0][2])
+            P["filter_var"].set(names[0])
         self.option(fh, P["filter_var"], names, 14).pack()
         self._update_estimate()
 
@@ -1351,11 +1395,23 @@ class ControlUI:
         if not P:
             return
         try:
-            secs = float(P["exp_var"].get()) * int(P["frames_var"].get())
+            mw, mh = self._mosaic_choice()
+            panels = self.mosaic_panels(mw, mh)
+            P["frames_lbl"].configure(text="Frames per panel" if panels > 1 else "Frames")
+            secs = float(P["exp_var"].get()) * int(P["frames_var"].get()) * panels
             h, m = divmod(int(secs // 60), 60)
-            P["est"].configure(text=f"About {h} h {m:02d} min of exposure" if h else f"About {m} min of exposure")
-        except (ValueError, tk.TclError):
+            txt = f"About {h} h {m:02d} min of exposure" if h else f"About {m} min of exposure"
+            if panels > 1:
+                txt += f"  \u00b7  mosaic {mw / 100:.1f} x {mh / 100:.1f} = {panels} panels"
+            P["est"].configure(text=txt)
+        except (ValueError, tk.TclError, KeyError):
             P["est"].configure(text="")
+
+    def _mosaic_choice(self):
+        P = self._panel
+        w = int(round(float(P["mos_w"].get().rstrip("x")) * 100))
+        h = int(round(float(P["mos_h"].get().rstrip("x")) * 100))
+        return w, h
 
     def do_start_shoot(self):
         P = self._panel
@@ -1365,11 +1421,17 @@ class ControlUI:
         except Exception:
             P["shoot_status"].configure(text="Frames must be a whole number above 0.", fg=C_BAD)
             return
-        fidx = next(x[1] for x in dc.FILTERS_DWARF3 if x[2] == P["filter_var"].get())
+        fidx = self._fidx(self.control.model, P["filter_var"].get())
         exp, gain = P["exp_var"].get(), int(P["gain_var"].get())
+        mw, mh = self._mosaic_choice()
+        mosaic = (mw, mh) if (mw, mh) != (100, 100) else None
+        st = self.control.state
+        if mosaic and not (st.get("tracking") and st.get("goto_target")):
+            P["shoot_status"].configure(text="A mosaic is centred on a GoTo target: do a GoTo first (GoTo tab), "
+                                             "then start the mosaic.", fg=C_WARN)
+            return
         P["shoot_status"].configure(text="Setting up the camera...", fg=C_TEXT)
 
-        st = self.control.state
         stalled = st.get("capturing") and self._shoot_stalled(st, st.get("progress"))
         if st.get("capturing") and not stalled:
             P["shoot_status"].configure(text="A shoot is already running. Click Stop first if you want to start a "
@@ -1379,12 +1441,20 @@ class ControlUI:
         def work():
             if stalled:                     # stuck shoot: stop it (keeps what's stacked), then start fresh
                 self.control.stop_capture()
-            self.control.set_capture_settings(exp, gain, fidx, frames)
-            self.control.start_capture(fidx)
+            self.control.set_capture_settings(exp, gain, fidx, frames, mosaic=mosaic)
+            if mosaic:
+                self.control.start_mosaic(fidx, *mosaic)
+            else:
+                self.control.start_capture(fidx)
 
         def done(res):
             if isinstance(res, Exception):
                 P["shoot_status"].configure(text=self.err_text(res), fg=C_BAD)
+            elif mosaic:
+                n = self.mosaic_panels(*mosaic)
+                P["shoot_status"].configure(text=f"Mosaic started: {mw / 100:.1f} x {mh / 100:.1f} ({n} panels), "
+                                                 f"{frames} x {exp} s per panel. The telescope moves between panels "
+                                                 "and stitches them itself.", fg=C_WARN)
             else:
                 P["shoot_status"].configure(text=f"Shooting started: {frames} x {exp} s. Progress shows here and on "
                                                  "the Status tab.", fg=C_WARN)
@@ -1606,7 +1676,9 @@ class ControlUI:
                                   "ra": float(p["ra"]), "dec": float(p["dec"]),
                                   "start": ds.to_datetime(p.get("startTime")), "end": ds.to_datetime(p.get("endTime")),
                                   "exposure": str(p.get("shutterName") or "30"), "gain": int(p.get("gainName") or 80),
-                                  "filter_index": int(p.get("filterModeIndex") or 1), "frames": int(p.get("count") or 50)})
+                                  "filter_index": int(p.get("filterModeIndex") or 1), "frames": int(p.get("count") or 50),
+                                  "mosaic": (int(p.get("horizontalScale") or 100), int(p.get("verticalScale") or 100))
+                                  if p.get("isMosaicMode") else None})
                 except (KeyError, TypeError, ValueError):
                     continue
         head = tk.Frame(d, bg=C_PANEL)
@@ -1669,6 +1741,18 @@ class ControlUI:
         start_e, end_e = self.entry(g, 10), self.entry(g, 10)
         exp_v, gain_v = tk.StringVar(value="30"), tk.StringVar(value="80")
         filt_v, frames_v = tk.StringVar(value=dc.FILTERS[0][2]), tk.StringVar(value="100")
+        scales = [f"{v / 100:.1f}x" for v in dc.MOSAIC_SCALES]
+        mw_v, mh_v = tk.StringVar(value="1.0x"), tk.StringVar(value="1.0x")
+        mos_box = tk.Frame(g, bg=C_PANEL)
+        self.lbl(mos_box, "W", 9, C_DIM).pack(side="left")
+        self.option(mos_box, mw_v, scales, 5).pack(side="left", padx=(2, 6))
+        self.lbl(mos_box, "H", 9, C_DIM).pack(side="left")
+        self.option(mos_box, mh_v, scales, 5).pack(side="left", padx=2)
+        exp_holder, gain_holder = tk.Frame(g, bg=C_PANEL), tk.Frame(g, bg=C_PANEL)
+
+        def mosaic_of():
+            w, h = (int(round(float(v.get().rstrip("x")) * 100)) for v in (mw_v, mh_v))
+            return None if (w, h) == (100, 100) else (w, h)
         tname_e = self.entry(g, 22)
         frames_sb = tk.Spinbox(g, from_=1, to=9999, textvariable=frames_v, width=8, font=(FONT, 11),
                                bg=C_FIELD, fg=C_TEXT, buttonbackground=C_BTN, relief="flat",
@@ -1676,12 +1760,15 @@ class ControlUI:
         rows = (("Name", tname_e),
                 ("Night", self.option(g, day_v, nights, 14)),
                 ("Start", start_e), ("End", end_e),
-                ("Exposure (s)", self.option(g, exp_v, [n for n, _ in dc.exposures_for("mini")], 8)),
-                ("Gain", self.option(g, gain_v, [str(x) for x in dc.GAINS], 8)),
+                ("Exposure (s)", exp_holder),
+                ("Gain", gain_holder),
                 ("Filter", tk.Frame(g, bg=C_PANEL)),
+                ("Mosaic", mos_box),
                 ("Frames", frames_sb))
+        row_labels = {}
         for r, (lab, w) in enumerate(rows):
-            self.lbl(g, lab, 10, C_TEXT).grid(row=r, column=0, sticky="w", pady=4)
+            row_labels[lab] = self.lbl(g, lab, 10, C_TEXT)
+            row_labels[lab].grid(row=r, column=0, sticky="w", pady=4)
             w.grid(row=r, column=1, sticky="w", padx=8, pady=4)
         self.lbl(g, "e.g. 9:30 PM", 9, C_DIM).grid(row=2, column=2, sticky="w")
         filt_holder = [w for lab, w in rows if lab == "Filter"][0]
@@ -1692,12 +1779,21 @@ class ControlUI:
                 w.destroy()
             names = [x[2] for x in dc.filters_for(cur_model())]
             if filt_v.get() not in names:
-                filt_v.set(dc.FILTERS[0][2])
+                filt_v.set(names[0])
             self.option(filt_holder, filt_v, names, 14).pack()
+            for holder, var, items, default in (
+                    (exp_holder, exp_v, [n for n, _ in dc.exposures_for(cur_model())], "30"),
+                    (gain_holder, gain_v, [str(x) for x in dc.gains_for(cur_model())], "80")):
+                for w in holder.winfo_children():
+                    w.destroy()
+                if var.get() not in items:
+                    var.set(default if default in items else items[0])
+                self.option(holder, var, items, 8).pack()
         build_filter_menu()
         model_v.trace_add("write", build_filter_menu)
         frames_note = self.lbl(g, "", 9, C_DIM, wraplength=120, justify="left")
         frames_note.grid(row=len(rows) - 1, column=2, sticky="w")
+        frames_lbl = row_labels.get("Frames")
         tr = tk.Frame(right, bg=C_PANEL)
         tr.pack(anchor="w", pady=8)
         self.btn(tr, "Apply changes", lambda: apply(), size=10).pack(side="left")
@@ -1741,8 +1837,11 @@ class ControlUI:
             lb.delete(0, "end")
             for i, t in enumerate(tasks, 1):
                 day = f"{dp.night_date(t['start']):%a}  " if plan_mode and t["start"] else ""
+                mos = t.get("mosaic")
+                mtxt = (f"   mosaic {mos[0] / 100:.1f}x{mos[1] / 100:.1f} ({self.mosaic_panels(*mos)} panels)"
+                        if mos else "")
                 lb.insert("end", f"  {i}. {t['name']}   {day}{fmt_time(t['start'])} - {fmt_time(t['end'])}   "
-                                 f"{t['frames']} x {t['exposure']} s")
+                                 f"{t['frames']} x {t['exposure']} s{' per panel' if mos else ''}{mtxt}")
             if select is not None and select in tasks:
                 i = tasks.index(select)
                 lb.selection_set(i)
@@ -1762,7 +1861,10 @@ class ControlUI:
                 e_.insert(0, v)
             exp_v.set(t["exposure"])
             gain_v.set(str(t["gain"]))
-            filt_v.set(next((x[2] for x in dc.FILTERS_DWARF3 if x[1] == t["filter_index"]), dc.FILTERS[0][2]))
+            filt_v.set(self._flabel(cur_model(), t["filter_index"]))
+            mos = t.get("mosaic") or (100, 100)
+            mw_v.set(f"{mos[0] / 100:.1f}x")
+            mh_v.set(f"{mos[1] / 100:.1f}x")
             frames_v.set(str(t["frames"]))
             t_msg.configure(text="")
             recalc()
@@ -1788,7 +1890,7 @@ class ControlUI:
                 return False
             t.update(name=tname_e.get().strip() or t["name"],
                      start=start, end=end, exposure=exp_v.get(), gain=int(gain_v.get()), frames=frames,
-                     filter_index=next(x[1] for x in dc.FILTERS_DWARF3 if x[2] == filt_v.get()))
+                     filter_index=self._fidx(cur_model(), filt_v.get()), mosaic=mosaic_of())
             redraw(t)
             t_msg.configure(text="Updated.", fg=C_GOOD)
             return True
@@ -1828,7 +1930,8 @@ class ControlUI:
                 start, end = to_dt(start_e.get(), day_v.get()), to_dt(end_e.get(), day_v.get())
                 if end <= start:
                     end += timedelta(days=1)
-                n = frames_for(start, end, exp_v.get())
+                mos = mosaic_of()
+                n = max(1, frames_for(start, end, exp_v.get()) // (self.mosaic_panels(*mos) if mos else 1))
             except Exception:
                 frames_sb.configure(state="normal")
                 frames_note.configure(text="Enter the times and this fills in by itself")
@@ -1836,13 +1939,19 @@ class ControlUI:
             frames_v.set(str(n))
             frames_sb.configure(state="disabled")
             mins = int((end - start).total_seconds() // 60)
-            frames_note.configure(text=f"{mins // 60} h {mins % 60:02d} min \u00f7 {exp_v.get()} s")
+            mos = mosaic_of()
+            frames_note.configure(text=f"{mins // 60} h {mins % 60:02d} min \u00f7 {exp_v.get()} s" +
+                                  (f" \u00f7 {self.mosaic_panels(*mos)} panels" if mos else ""))
+            if frames_lbl is not None:
+                frames_lbl.configure(text="Frames per panel" if mos else "Frames")
 
         for e_ in (start_e, end_e):
             e_.bind("<KeyRelease>", recalc)
             e_.bind("<FocusOut>", recalc)
         exp_v.trace_add("write", recalc)
         day_v.trace_add("write", recalc)
+        mw_v.trace_add("write", recalc)
+        mh_v.trace_add("write", recalc)
 
         def add():
             self.open_atlas(picked_target, parent=d, allow_planets=False, title="Add a target")
@@ -1852,7 +1961,7 @@ class ControlUI:
                  "start": None, "end": None, "exposure": exp_v.get() if tasks else "30",
                  "gain": int(gain_v.get()) if tasks else 80,
                  "filter_index": 2 if "nebula" in (o.get("kind") or "").lower() or o["name"].lower().startswith("sh2")
-                 else 1, "frames": 100}
+                 else 1, "frames": 100, "mosaic": None}
             tasks.append(t)
             suggest(t)
 

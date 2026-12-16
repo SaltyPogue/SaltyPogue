@@ -14,7 +14,7 @@ from pathlib import Path
 SETTINGS_FOLDER = "DWARF Live Viewer"
 NIGHT_ENDS_HOUR = 7        # times from midnight until 7 AM belong to the night before; after that it's a new day
 SEND_WINDOW = timedelta(hours=12)          # the telescope accepts a schedule this long before it starts
-MODELS = {"mini": "DWARF mini", "dwarf3": "DWARF 3"}
+MODELS = {"mini": "DWARF mini", "dwarf3": "DWARF 3", "draco": "Draco"}
 SHORT_NAMES = {"dwarf3": "Dwarf3", "mini": "Mini", "draco": "Draco"}
 AUTO_NAME_RE = r"^[A-Z][a-z]{2} \d{1,2} (Dwarf3|Mini|Draco|DWARF)$"
 

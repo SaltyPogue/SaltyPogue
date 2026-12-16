@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.27
+DEEP SKY DWARF  2.28
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -33,6 +33,27 @@ A welcome guide walks you through it:
    If Stellarium is installed and running, "Get from Stellarium" fills it in.
 Then click your telescope.
 
+
+MOSAIC (DWARF 3, DWARF mini and Draco)
+------
+For targets bigger than one picture (Andromeda, the Veil, North America).
+  1. GoTo the target - the mosaic is centred on it.
+  2. Shoot tab > Mosaic: pick how much wider (W) and taller (H) than one
+     telephoto picture, 1.0x to 1.8x per side. Above 1.0x on a side the
+     telescope shoots 2 panels that way (1.8 x 1.8 = 4 panels).
+  3. Frames is then "Frames per panel". Start Shoot.
+The telescope moves between the panels and stitches them itself; the
+status line shows "Panel 2 of 4". Schedules and plans can have a mosaic
+per target too (the Mosaic row in the schedule window; frames are worked
+out per panel from the times).
+
+DRACO
+-----
+The Draco is recognised by itself. When Full Control connects, the app
+asks the telescope for its own exposure, gain and filter lists (up to
+300 s on the Draco) and remembers them, so they're also offered when you
+plan a night for it offline. Until it has connected once, the lists
+stop at 180 s.
 
 STELLARIUM
 ----------

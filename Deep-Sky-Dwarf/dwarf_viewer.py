@@ -1,7 +1,7 @@
 """
 Deep Sky Dwarf  (by SaltyPogue)
 -------------------------------
-A simple Windows desktop viewer for DWARFLAB smart telescopes (DWARF 3, DWARF mini).
+A simple Windows desktop viewer for DWARFLAB smart telescopes (DWARF 3, DWARF mini, Draco).
 
 How it works:
   * The telescope must be on the same Wi-Fi as this computer (DWARFLAB app -> STA mode),
@@ -57,7 +57,7 @@ from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.27"
+APP_VERSION = "2.28"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -79,8 +79,10 @@ def _fov_frac(tele_h, tele_v, wide_h, wide_v):
     return t(tele_h) / t(wide_h), t(tele_v) / t(wide_v)
 
 
+# Draco: tele 1.649 x 1.238 deg (astro mode), wide 73.20 x 58.23 deg (published specifications).
 TELE_IN_WIDE = {"DWARF mini": _fov_frac(2.14, 1.20, 45.06, 25.93),
-                "DWARF 3": _fov_frac(2.93, 1.65, 45.1, 26.3)}
+                "DWARF 3": _fov_frac(2.93, 1.65, 45.1, 26.3),
+                "Draco": _fov_frac(1.649, 1.238, 73.20, 58.23)}
 MJPEG_PORT = 8092      # the telescope's HTTP JPEG stream (used when a lens isn't sending RTSP)
 HTTP_OPTIONS = "fflags;nobuffer|flags;low_delay"
 
@@ -115,7 +117,7 @@ def resource_path(name):
     return os.path.join(base, name)
 
 
-CAMERA_PICTURES = {"DWARF 3": "dwarf3.png", "DWARF mini": "mini.png"}
+CAMERA_PICTURES = {"DWARF 3": "dwarf3.png", "DWARF mini": "mini.png", "Draco": "draco.png"}
 
 
 def camera_picture(model_name):
@@ -220,7 +222,23 @@ def port_open(ip, port, timeout=0.6):
 
 
 def guess_model(ip):
-    """Best-effort model name from the telescope's built-in web server."""
+    """Best-effort model name: the telescope's deviceInfo (port 8082) first, then its built-in web page."""
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        req = urllib.request.Request(f"http://{ip}:8082/deviceInfo", data=b"", method="POST")
+        with opener.open(req, timeout=1.5) as r:
+            info = (json.loads(r.read().decode("utf-8", "replace")) or {}).get("data") or {}
+        name, did = str(info.get("deviceName") or "").lower(), info.get("deviceId")
+        if "draco" in name:
+            return "Draco"
+        if did == 4 or "mini" in name:
+            return "DWARF mini"
+        if did == 2 or "dwarf3" in name or "dwarf_3" in name:
+            return "DWARF 3"
+        if isinstance(did, int) and did > 4:
+            return "Draco"
+    except Exception:
+        pass
     try:
         with urllib.request.urlopen(f"http://{ip}:{INFO_PORT}/", timeout=1.5) as r:
             body = r.read(20000).decode("utf-8", "ignore").lower()
@@ -228,6 +246,8 @@ def guess_model(ip):
             return "DWARF mini"
         if "dwarf3" in body or "dwarf 3" in body or "dwarf_3" in body:
             return "DWARF 3"
+        if "draco" in body:
+            return "Draco"
     except Exception:
         pass
     return "DWARF Telescope"
@@ -1489,8 +1509,10 @@ class App(ControlUI):
             label = "Capture" + (f"  \u00b7  {target[:20]}" if target else "")
             if p["total"] > 0:
                 frac = p["current"] / p["total"]
+                pan = dst.panel_text(p)
                 self._set_sensor("capture", f"{frac * 100:.0f}%",
-                                 f"{p['current']} / {p['total']} frames   \u00b7   {p['stacked']} stacked{ago}",
+                                 f"{p['current']} / {p['total']} frames   \u00b7   {p['stacked']} stacked"
+                                 f"{'   ' + chr(183) + '   ' + pan if pan else ''}{ago}",
                                  frac, yellow, label)
             else:
                 self._set_sensor("capture", f"{p['current']} frames", f"{p['stacked']} stacked{ago}",
@@ -1585,7 +1607,8 @@ class App(ControlUI):
 
         def render_plans():
             """Plans saved on this PC for this telescope that haven't been sent yet."""
-            model = "mini" if "mini" in name.lower() else "dwarf3" if "DWARF 3" in name else None
+            model = dc.model_key(name) if ("dwarf" in name.lower() or "draco" in name.lower()) and \
+                "telescope" not in name.lower() else None
             waiting = [p for p in dp.load() if (model is None or p.get("model") == model)
                        and dp.state(p) in ("waiting", "ready", "missed")]
             if not waiting:
@@ -1797,7 +1820,8 @@ class App(ControlUI):
             if p:
                 target = (p.get("target") or st.get("tracking_target") or st.get("goto_target") or "").strip()
                 count = f"{p['current']} of {p['total']}" if p.get("total") else f"{p['current']} frames"
-                sub = "   \u00b7   ".join(x for x in (target, count, f"{p['stacked']} stacked") if x)
+                sub = "   \u00b7   ".join(x for x in (target, dst.panel_text(p).capitalize(), count,
+                                                     f"{p['stacked']} stacked") if x)
             else:
                 sub = (st.get("tracking_target") or st.get("goto_target") or "Waiting for the first frame...")
         elif st.get("tracking"):
@@ -1839,6 +1863,8 @@ class App(ControlUI):
         except ValueError:
             pass
         limit = max(dc.STALL_SECONDS, 2 * exp + 120) if exp else dc.STALL_SECONDS
+        if p and p.get("panels"):
+            limit += 300            # a mosaic moves, plate-solves and refocuses between panels
         idle = now - last
         return idle if idle > limit else 0
 

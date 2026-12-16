@@ -14,6 +14,7 @@ Messages used (from the community dwarf_python_api project, MIT licence):
         15201 battery %  (ComResWithInt: 1 value)       15202 charging (ComResWithInt)
         15203 storage    (StorageInfo)                  15243 temperature (Temperature)
         15209 / 15237 / 15263 capture progress { 1 total 2 update_type 3 current 4 stacked 7 target_name }
+                              (15263 mosaic also: 8 horizontal_scale 9 vertical_scale 11 fov_id 12 fov_total)
 """
 
 import socket
@@ -100,7 +101,20 @@ def decode_progress(data, cmd):
         "current": _int(f, 3, bits=32), "stacked": _int(f, 4, bits=32),
         "has_current": ut in (0, 2), "has_stacked": ut in (1, 2) or 4 in f,
         "target": _str(f, 7), "kind": PROGRESS_CMDS.get(cmd, ""), "at": time.time(),
+        # mosaic only (15263): which panel of how many (field 11 fov_id, 12 fov_total)
+        **({"panel": _int(f, 11, bits=32), "panels": _int(f, 12, bits=32)} if cmd == 15263 and 12 in f else {}),
     }
+
+
+def panel_text(p):
+    """'panel 2 of 4' for a mosaic, else ''. The panel number may be counted from 0 or 1; once a 0 is seen
+    it's taken as counted from 0."""
+    if not p or not p.get("panels"):
+        return ""
+    n = p.get("panel", 0)
+    if p.get("panel0") or n == 0:
+        n += 1
+    return f"panel {min(max(n, 1), p['panels'])} of {p['panels']}"
 
 
 def merge_progress(old, new):
@@ -115,6 +129,8 @@ def merge_progress(old, new):
             out["current"] = 0
         if not new.get("has_stacked"):
             out["stacked"] = 0
+        if new.get("panels"):
+            out["panel0"] = new.get("panel") == 0
         return out
     out = dict(old)
     out["at"] = new["at"]
@@ -123,6 +139,9 @@ def merge_progress(old, new):
         out["total"] = new["total"]
     if new.get("target"):
         out["target"] = new["target"]
+    if new.get("panels"):
+        out["panel"], out["panels"] = new.get("panel", 0), new["panels"]
+        out["panel0"] = bool(old.get("panel0") or new.get("panel") == 0)   # counted from 0?
     # a count never drops back to 0 in the middle of a shoot; a 0 here means the message didn't carry it
     if new.get("has_current") and (new["current"] or not old.get("current")):
         out["current"] = new["current"]
