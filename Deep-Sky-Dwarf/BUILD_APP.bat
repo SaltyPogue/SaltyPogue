@@ -39,6 +39,11 @@ if errorlevel 8 goto :fail
 if not exist "App\Deep Sky Dwarf.exe" goto :fail
 rem the telescope pictures for the frame clock on the live screen (optional, kept next to the program)
 if exist "camera_pictures" robocopy "camera_pictures" "App\camera_pictures" /E /NFL /NDL /NJH /NJS /NP >nul
+rem a copy of the icon under a new name each build: Windows keeps old icons in its icon
+rem cache by file path, so a new name makes the shortcut show the new icon straight away
+for %%f in ("App\icon_*.ico") do del /q "%%f" >nul 2>&1
+set "ICON=icon_%RANDOM%%RANDOM%.ico"
+copy /y "app_icon.ico" "App\%ICON%" >nul
 rmdir /s /q build >nul 2>&1
 rmdir /s /q dist >nul 2>&1
 del /q "Deep Sky Dwarf.spec" >nul 2>&1
@@ -48,7 +53,9 @@ echo.
 
 echo [3/3] Adding a shortcut to your Desktop...
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$d=[Environment]::GetFolderPath('Desktop'); Remove-Item (Join-Path $d 'DWARF Live Viewer.lnk') -ErrorAction SilentlyContinue; $s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d 'Deep Sky Dwarf.lnk')); $s.TargetPath=(Join-Path (Get-Location) 'App\Deep Sky Dwarf.exe'); $s.WorkingDirectory=(Join-Path (Get-Location) 'App'); $s.IconLocation=(Join-Path (Get-Location) 'App\Deep Sky Dwarf.exe'); $s.Save()"
+  "$d=[Environment]::GetFolderPath('Desktop'); Remove-Item (Join-Path $d 'DWARF Live Viewer.lnk') -ErrorAction SilentlyContinue; Remove-Item (Join-Path $d 'Deep Sky Dwarf.lnk') -ErrorAction SilentlyContinue; $s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d 'Deep Sky Dwarf.lnk')); $s.TargetPath=(Join-Path (Get-Location) 'App\Deep Sky Dwarf.exe'); $s.WorkingDirectory=(Join-Path (Get-Location) 'App'); $s.IconLocation=(Join-Path (Get-Location) 'App\%ICON%') + ',0'; $s.Save()"
+rem ask Windows to reload its icon cache (harmless if it isn't there)
+ie4uinit.exe -show >nul 2>&1
 echo.
 echo ==========================================================
 echo    Done!  Double-click "Deep Sky Dwarf" on your Desktop.
