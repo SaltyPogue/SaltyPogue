@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.29
+DEEP SKY DWARF  2.30
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -54,6 +54,25 @@ asks the telescope for its own exposure, gain and filter lists (up to
 300 s on the Draco) and remembers them, so they're also offered when you
 plan a night for it offline. Until it has connected once, the lists
 stop at 180 s.
+
+HORIZON MAP (GoTo tab > Horizon Map)
+-----------
+The telescope maps the trees, roofs and anything else that blocks your
+sky, using its wide-angle camera.
+  1. Set up as usual: level, alt-az (not EQ mode), Full Control.
+  2. Calibrate (GoTo tab).
+  3. Horizon Map > Scan with the Telescope. It works its way round the
+     sky in a grid (about 28 pictures on a DWARF 3 or mini, 12 on a
+     Draco; 10-25 minutes) and builds a picture of everything around you
+     with your horizon line drawn on it.
+  4. Check the line against the picture. Drag on it to fix anything it
+     got wrong, then Save.
+Night only (it won't run while the Sun is up). It reads trees and roofs
+as dark shapes against the brighter night sky, so a sky with some glow
+or moonlight works best; on a very dark sky some pictures may come out
+unclear and are worth correcting by hand.
+Export to Stellarium adds it as a landscape called "Deep Sky Dwarf
+horizon", so Stellarium shows your real horizon.
 
 STELLARIUM
 ----------

@@ -822,6 +822,12 @@ class ControlUI:
         self.btn(row, "Stop", self.do_stop_goto, size=10).pack(side="left", padx=6)
         P["goto_status"] = self.lbl(f, "", 10, C_TEXT, wraplength=290, justify="left")
         P["goto_status"].pack(pady=8, **pad)
+        self.lbl(f, "Horizon", 11, C_TEXT, True).pack(pady=(10, 2), **pad)
+        row = tk.Frame(f, bg=C_PANEL)
+        row.pack(fill="x", **pad)
+        self.btn(row, "Horizon Map", self.open_horizon, size=10).pack(side="left")
+        self.lbl(row, "Map the trees and roofs around you (after Calibrate).", 9, C_DIM, wraplength=170,
+                 justify="left").pack(side="left", padx=8)
         return f
 
     def set_target(self, target):

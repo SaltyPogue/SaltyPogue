@@ -53,11 +53,12 @@ import dwarf_plans as dp
 import dwarf_schedule as ds
 import dwarf_status as dst
 from control_ui import ControlUI, fmt_time as fmt_clock
+from horizon_ui import HorizonUI
 from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.29"
+APP_VERSION = "2.30"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -781,7 +782,7 @@ class SkyAnimator:
 
 # --------------------------------------------------------------------------- the app
 
-class App(ControlUI):
+class App(ControlUI, HorizonUI):
     def __init__(self, root):
         self.root = root
         root.title(APP_NAME)
@@ -866,6 +867,11 @@ class App(ControlUI):
         root.after(500, self.maybe_welcome)
         root.after(900, self.auto_start_stellarium)
         self._pulse()
+
+    def new_stream_reader(self, ip, lens):
+        r = StreamReader(ip, lens)
+        r.start()
+        return r
 
     def auto_start_stellarium(self):
         """Open Stellarium minimized when the app starts (Settings), unless it's already open."""
