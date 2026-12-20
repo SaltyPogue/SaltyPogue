@@ -991,7 +991,24 @@ class ControlUI:
             else:
                 P["cal_status"].configure(text="Calibrated. Ready for GoTo.", fg=C_GOOD)
                 self.set_panel_note("Calibrated. Ready for GoTo.")
+                self._auto_align_horizon()
         self.run_bg(self.control.calibrate, done)
+
+    def _auto_align_horizon(self):
+        """After a calibration: a swept horizon map that hasn't been lined up with the sky yet is lined up now
+        (one look at the skyline, about a minute)."""
+        import dwarf_horizon as dh
+        m = dh.load()
+        if not m or m.get("method") != "sweep" or m.get("height_checked") or m.get("north_from") == "by hand":
+            return
+        self.set_panel_note("Calibrated. Lining your horizon map up with the sky (about a minute)...")
+
+        def done(res):
+            if isinstance(res, Exception):
+                self.set_panel_note("Calibrated. Horizon map not lined up: " + self.err_text(res)[:70])
+            else:
+                self.set_panel_note("Calibrated, and your horizon map is lined up with the sky.")
+        self.run_bg(lambda: self.run_horizon_align(lambda i: None, threading.Event()), done)
 
     def do_autofocus(self):
         P = self._panel

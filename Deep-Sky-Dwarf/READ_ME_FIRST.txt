@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.30
+DEEP SKY DWARF  2.31
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -58,21 +58,33 @@ stop at 180 s.
 HORIZON MAP (GoTo tab > Horizon Map)
 -----------
 The telescope maps the trees, roofs and anything else that blocks your
-sky, using its wide-angle camera.
-  1. Set up as usual: level, alt-az (not EQ mode), Full Control.
-  2. Calibrate (GoTo tab).
-  3. Horizon Map > Scan with the Telescope. It works its way round the
-     sky in a grid (about 28 pictures on a DWARF 3 or mini, 12 on a
-     Draco; 10-25 minutes) and builds a picture of everything around you
-     with your horizon line drawn on it.
-  4. Check the line against the picture. Drag on it to fix anything it
-     got wrong, then Save.
-Night only (it won't run while the Sun is up). It reads trees and roofs
-as dark shapes against the brighter night sky, so a sky with some glow
-or moonlight works best; on a very dark sky some pictures may come out
-unclear and are worth correcting by hand.
-Export to Stellarium adds it as a landscape called "Deep Sky Dwarf
-horizon", so Stellarium shows your real horizon.
+sky, and saves it under a name for each place you set up ("Back patio",
+"Driveway"...). Pick the spot at the top of the window each time; the
+map is kept and used again on later nights.
+
+QUICK SWEEP (best, a few minutes) - in the 30 minutes after sunset
+(or before sunrise):
+  1. Level the telescope, alt-az (not EQ mode), Full Control.
+  2. Aim it so the ground just shows at the bottom of the wide view.
+  3. Horizon Map > choose or make a spot (New Spot) > Quick Sweep.
+     It turns all the way round while filming (twice on a DWARF 3 or
+     mini, once on a Draco) and builds a picture of everything around
+     you with your horizon line drawn on it.
+  4. North is first estimated from the glow where the Sun set. The first
+     time you Calibrate afterwards, the app takes three quick looks at
+     your skyline and lines the map up with the stars by itself (or
+     click Line Up). Same spot, later nights: nothing to do.
+It won't start until the Sun has set: the telescope turns all the way
+round and must never sweep across the Sun.
+
+NIGHT SCAN (any clear night after Calibrate, 10-25 minutes) - stops at
+each of about 28 directions (12 on a Draco). Use it if you miss
+twilight.
+
+Check the line against the picture; drag on it to fix anything, or use
+the "Line up by hand" arrows, then Save.
+Export to Stellarium adds the spot as a landscape ("Deep Sky Dwarf -
+<spot>"), so Stellarium shows your real horizon.
 
 STELLARIUM
 ----------

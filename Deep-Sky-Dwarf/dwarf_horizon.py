@@ -197,7 +197,12 @@ def build_profile(frames, fov_w, fov_h):
     for fr in frames:
         W, H = fr["W"], fr["H"]
         b = np.asarray(fr["boundary"])
-        if not fr.get("ok", True):
+        if fr.get("ok", True) and gnd_lv is not None and sky_lv is not None and \
+                fr.get("ground_level", 0) > gnd_lv + 0.5 * (sky_lv - gnd_lv):
+            # its "dark" part is far brighter than the trees elsewhere: just an uneven sky (the twilight
+            # glow, moonlight), no obstruction in this picture
+            b = np.full(W, -1)
+        elif not fr.get("ok", True):
             lv = fr.get("level")
             if lv is None or sky_lv is None or gnd_lv is None:
                 continue
@@ -270,19 +275,93 @@ def panorama(frames_rgb, fov_w, fov_h, top_alt=TOP_ALT):
 
 # ---------------------------------------------------------------- saving, using, exporting
 
-def horizon_path():
-    return os.path.join(data_dir(), "horizon.json")
+# Saved maps: one per observing spot ("Back patio", "Driveway"...), each in its own folder under
+# %APPDATA%\DWARF Live Viewer\horizons\<spot>\ : map.json, panorama.jpg and the scan's pictures (frames\),
+# kept so lining up later can rebuild the map exactly. current.txt names the spot in use.
+
+def sites_dir():
+    d = os.path.join(data_dir(), "horizons")
+    os.makedirs(d, exist_ok=True)
+    return d
 
 
-def panorama_path():
-    return os.path.join(data_dir(), "horizon_panorama.jpg")
+def slug(name):
+    keep = "".join(c if c.isalnum() or c in " -_" else "_" for c in str(name)).strip()
+    return keep or "spot"
 
 
-def load():
+def site_dir(name):
+    d = os.path.join(sites_dir(), slug(name))
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _migrate_old():
+    old = os.path.join(data_dir(), "horizon.json")
+    if os.path.exists(old):
+        try:
+            with open(old, encoding="utf-8") as fh:
+                h = json.load(fh)
+            h["name"] = h.get("name") or "My spot"
+            save(h)
+            oldp = os.path.join(data_dir(), "horizon_panorama.jpg")
+            if os.path.exists(oldp):
+                os.replace(oldp, panorama_path(h["name"]))
+            os.remove(old)
+            set_current(h["name"])
+        except (OSError, ValueError):
+            pass
+
+
+def list_sites():
+    _migrate_old()
+    out = []
+    for d in sorted(os.listdir(sites_dir())):
+        p = os.path.join(sites_dir(), d, "map.json")
+        if os.path.exists(p):
+            try:
+                with open(p, encoding="utf-8") as fh:
+                    out.append(json.load(fh).get("name") or d)
+            except (OSError, ValueError):
+                pass
+    return out
+
+
+def current_site():
+    _migrate_old()
     try:
-        with open(horizon_path(), encoding="utf-8") as fh:
+        with open(os.path.join(sites_dir(), "current.txt"), encoding="utf-8") as fh:
+            name = fh.read().strip()
+        return name or None
+    except OSError:
+        return None
+
+
+def set_current(name):
+    with open(os.path.join(sites_dir(), "current.txt"), "w", encoding="utf-8") as fh:
+        fh.write(name or "")
+
+
+def horizon_path(name=None):
+    name = name or current_site()
+    return os.path.join(site_dir(name), "map.json") if name else os.path.join(sites_dir(), "_none.json")
+
+
+def panorama_path(name=None):
+    name = name or current_site()
+    return os.path.join(site_dir(name or "spot"), "panorama.jpg")
+
+
+def load(name=None):
+    """The map for a spot (default: the spot in use), or None."""
+    name = name or current_site()
+    if not name:
+        return None
+    try:
+        with open(horizon_path(name), encoding="utf-8") as fh:
             h = json.load(fh)
         if isinstance(h.get("alt"), list) and len(h["alt"]) == 360:
+            h["name"] = h.get("name") or name
             return h
     except (OSError, ValueError):
         pass
@@ -290,8 +369,84 @@ def load():
 
 
 def save(h):
-    with open(horizon_path(), "w", encoding="utf-8") as fh:
+    name = h.get("name") or current_site() or "My spot"
+    h["name"] = name
+    with open(os.path.join(site_dir(name), "map.json"), "w", encoding="utf-8") as fh:
         json.dump(h, fh, indent=1)
+
+
+def rename_site(old, new):
+    h = load(old)
+    src, dst = os.path.join(sites_dir(), slug(old)), os.path.join(sites_dir(), slug(new))
+    if slug(old) != slug(new):
+        if os.path.exists(dst):
+            raise ValueError(f'There is already a spot called "{new}".')
+        os.replace(src, dst)
+    if h:
+        h["name"] = new
+        save(h)
+    if current_site() == old:
+        set_current(new)
+
+
+def delete_site(name):
+    import shutil
+    shutil.rmtree(os.path.join(sites_dir(), slug(name)), ignore_errors=True)
+    if current_site() == name:
+        rest = list_sites()
+        set_current(rest[0] if rest else "")
+
+
+def save_frames(name, meta):
+    """Keep a scan's pictures (and where each was pointing) so the map can be rebuilt after lining up."""
+    import shutil
+    d = os.path.join(site_dir(name), "frames")
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d, exist_ok=True)
+    keep = []
+    for i, m in enumerate(meta):
+        fn = f"{i:04d}.jpg"
+        cv2.imwrite(os.path.join(d, fn), m["img"], [cv2.IMWRITE_JPEG_QUALITY, 85])
+        keep.append({"file": fn, "yaw": float(m["yaw"]), "pitch": float(m["pitch"]),
+                     "alt_guess": float(m.get("alt_guess", 0)), "ring": m.get("ring", "")})
+    with open(os.path.join(d, "frames.json"), "w", encoding="utf-8") as fh:
+        json.dump(keep, fh)
+
+
+def load_frames(name):
+    d = os.path.join(site_dir(name), "frames")
+    try:
+        with open(os.path.join(d, "frames.json"), encoding="utf-8") as fh:
+            keep = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    out = []
+    for k in keep:
+        img = cv2.imread(os.path.join(d, k["file"]))
+        if img is not None:
+            out.append({**k, "img": img})
+    return out
+
+
+def rebuild(h, fov):
+    """Rebuild a spot's map and panorama from its saved pictures with its current offsets
+    (h["az_offset"], h["alt_offset"]). Returns True if it could."""
+    frames = load_frames(h["name"])
+    if len(frames) < 10:
+        return False
+    fw, fh = fov
+    meta = []
+    for f in frames:
+        gray = cv2.cvtColor(f["img"], cv2.COLOR_BGR2GRAY)
+        r = analyze_frame(gray)
+        hh, ww = gray.shape
+        meta.append({**f, "W": ww, "H": hh, "gray": gray, **r})
+    placed = sweep_frames_to_altaz(meta, h.get("az_offset", 0.0), h.get("alt_offset", 0.0))
+    prof, missing = build_profile(placed, fw, fh)
+    h["alt"] = prof
+    pano = panorama([{"az": m["az"], "alt": m["alt"], "img": m["img"]} for m in placed], fw, fh)
+    cv2.imwrite(panorama_path(h["name"]), pano, [cv2.IMWRITE_JPEG_QUALITY, 88])
+    return True
 
 
 def blocked_below(h, az):
@@ -309,18 +464,23 @@ def is_visible(h, az, alt, margin=2.0):
     return alt > blocked_below(h, az) + margin
 
 
+def landscape_id(h):
+    return "deep_sky_dwarf_" + "".join(c.lower() if c.isalnum() else "_" for c in (h.get("name") or "horizon"))
+
+
 def export_stellarium(h, lat=None, lon=None):
     """Write the horizon as a Stellarium 'polygonal' landscape (user landscapes folder). Returns its folder.
     In Stellarium: Sky and viewing options (F4) > Landscape > "Deep Sky Dwarf horizon"."""
-    base = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "Stellarium", "landscapes",
-                        "deep_sky_dwarf_horizon")
+    lid = landscape_id(h)
+    base = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "Stellarium", "landscapes", lid)
     os.makedirs(base, exist_ok=True)
     with open(os.path.join(base, "horizon.txt"), "w", encoding="utf-8") as fh:
         fh.write("# azimuth altitude (degrees) - made by Deep Sky Dwarf\n")
         for i, v in enumerate(h["alt"]):
             fh.write(f"{i} {v:.1f}\n")
         fh.write(f"360 {h['alt'][0]:.1f}\n")
-    ini = ["[landscape]", "name = Deep Sky Dwarf horizon", "type = polygonal", "author = Deep Sky Dwarf",
+    ini = ["[landscape]", f"name = Deep Sky Dwarf - {h.get('name') or 'horizon'}", "type = polygonal",
+           "author = Deep Sky Dwarf",
            "description = Trees, buildings and other obstructions mapped by the telescope's wide-angle camera.",
            "polygonal_horizon_list = horizon.txt", "polygonal_horizon_list_mode = azDeg_altDeg",
            "polygonal_angle_rotatez = 0", "ground_color = .12,.16,.12", "horizon_line_color = .17,.78,.58"]
@@ -337,7 +497,190 @@ def sun_altitude(lat, lon, dt_utc=None):
     return altitude(ra, dec, lat, lon, dt_utc)
 
 
-def new_map(profile, lat, lon, model, missing, frames_used, low_contrast):
-    return {"alt": profile, "lat": lat, "lon": lon, "model": model, "made": time.time(),
+def new_map(profile, lat, lon, model, missing, frames_used, low_contrast, name=None):
+    return {"name": name or current_site() or "My spot", "alt": profile, "az_offset": 0.0, "alt_offset": 0.0, "lat": lat, "lon": lon, "model": model, "made": time.time(),
             "missing_deg": len(missing), "pictures": frames_used, "unclear_pictures": low_contrast,
             "edited": False}
+
+
+# ================================================================= twilight sweep (video while turning)
+# The telescope turns continuously (joystick) while the wide-angle video is read. Without calibration it
+# doesn't know where it points, so directions are measured from the video itself: how far the picture
+# shifts between frames (phase correlation), and when it comes back round to the first picture (one full
+# turn = 360 degrees). North comes from the sunset/sunrise glow (the Sun's direction is known) and is
+# refined - with the height - the first time the telescope is calibrated (align_with_view).
+
+SWEEP_W = 320                # frames are tracked at this width
+
+
+def deg_per_px(fov_deg, width_px):
+    """Degrees per pixel at the centre of a gnomonic (ordinary lens) picture."""
+    return math.degrees(2 * math.tan(math.radians(fov_deg / 2))) / width_px
+
+
+def _prep(gray):
+    g = cv2.resize(gray, (SWEEP_W, int(SWEEP_W * gray.shape[0] / gray.shape[1])), interpolation=cv2.INTER_AREA)
+    g = cv2.GaussianBlur(g.astype(np.float32), (0, 0), 1.6)    # pixel noise differs frame to frame: drop it
+    # keep edges only: a smooth sky gradient looks the same in every picture and would pull every
+    # comparison towards "no movement"
+    return g - cv2.GaussianBlur(g, (0, 0), 12)
+
+
+def measure_shift(prev, cur):
+    """Picture shift (dx, dy in pixels of the prepared frame) from prev to cur, and how sure (0..1)."""
+    win = getattr(measure_shift, "_win", None)
+    if win is None or win.shape != prev.shape[::-1]:
+        win = cv2.createHanningWindow(prev.shape[::-1], cv2.CV_32F)
+        measure_shift._win = win
+    (dx, dy), resp = cv2.phaseCorrelate(prev, cur, win)
+    return dx, dy, float(resp)
+
+
+def sun_azalt(lat, lon, dt_utc):
+    from dwarf_atlas import sun_radec
+    ra, dec = sun_radec(dt_utc)
+    return radec_to_altaz(ra, dec, lat, lon, dt_utc)
+
+
+def glow_direction(frames, fov_h=None):
+    """Relative yaw of the twilight glow over the (set) Sun, and how distinct it is (peak / median).
+    Uses the sky only (above the skyline) in the upper half of each picture, binned every 5 degrees; the
+    direction is the circular centre of the brightness above the median."""
+    yaws, vals = [], []
+    for fr in frames:
+        g = fr["gray"].astype(np.float32)
+        H, W = g.shape
+        b = np.asarray(fr["boundary"])
+        b = np.where(b < 0, H, b)
+        rows = np.arange(H)[:, None]
+        sky = rows < (b[None, :] - 3)
+        if fov_h:                                       # the same altitudes (12-22 deg) in every picture
+            ralt = (fr.get("alt_guess", 0) + fr.get("pitch", 0)) - (np.arange(H) - H / 2) * deg_per_px(fov_h, H)
+            band = (ralt >= 12) & (ralt <= 22)
+            if band.sum() < 3:
+                band = np.arange(H) < H * 0.15
+            sky &= band[:, None]
+        else:
+            sky[int(H * 0.15):] = False
+        if sky.sum() < W * 2:
+            continue
+        yaws.append(fr["yaw"] % 360)
+        vals.append(float(np.median(g[sky])))
+    if len(vals) < 8:
+        return None, 0.0
+    bins, cnt = np.zeros(72), np.zeros(72)
+    for y, v in zip(yaws, vals):
+        i = int(y // 5) % 72
+        bins[i] += v
+        cnt[i] += 1
+    prof = np.where(cnt > 0, bins / np.maximum(cnt, 1), np.nan)
+    idx = np.arange(72)
+    good = ~np.isnan(prof)
+    prof = np.interp(idx, idx[good], prof[good], period=72)
+    med = np.median(prof)
+    ex = np.clip(prof - med, 0, None)
+    if ex.sum() <= 0:
+        return None, 1.0
+    ang = np.radians(idx * 5 + 2.5)
+    c = math.degrees(math.atan2(float((ex * np.sin(ang)).sum()), float((ex * np.cos(ang)).sum()))) % 360
+    return c, float(prof.max() / max(med, 1.0))
+
+
+def sweep_frames_to_altaz(meta, az_offset, alt_offset):
+    """Sweep frames (relative yaw / pitch) -> frames with az / alt for build_profile / panorama."""
+    out = []
+    for m in meta:
+        out.append({**m, "az": (m["yaw"] + az_offset) % 360, "alt": m["pitch"] + m.get("alt_guess", 0) + alt_offset})
+    return out
+
+
+def align_with_view(prof_rel, seg_az, seg_alt, max_turn=180):
+    """Find the turn (azimuth shift) and height shift that best line the swept horizon (prof_rel, made
+    with no offsets) up with a stretch of skyline seen with a calibrated telescope (seg_az, seg_alt
+    arrays, true directions). Returns (az_shift, alt_shift, rms error deg, ambiguity 0..1)."""
+    prof_rel = np.asarray(prof_rel, float)
+    seg_az = np.asarray(seg_az, float)
+    seg_alt = np.asarray(seg_alt, float)
+    errs = []
+    for s in [k % 360 for k in range(-int(max_turn), int(max_turn) + 1)] if max_turn < 180 else range(360):
+        ref = np.array([blocked_below({"alt": list(prof_rel)}, (a - s) % 360) for a in seg_az])
+        t = float(np.median(seg_alt - ref))
+        e = float(np.median(np.abs(ref + t - seg_alt)))           # robust: stray edges don't count
+        errs.append((e, s, t))
+    errs.sort()
+    best = errs[0]
+    # ambiguous if a clearly different turn fits almost as well (a featureless horizon)
+    other = next((e for e in errs[1:] if min(abs(e[1] - best[1]), 360 - abs(e[1] - best[1])) > 10), errs[-1])
+    amb = max(0.0, min(1.0, 1 - (other[0] - best[0]) / max(other[0], 0.5)))
+    return best[1], best[2], best[0], amb
+
+
+def shift_map(h, az_shift, alt_shift):
+    """Turn the map by az_shift degrees and raise it by alt_shift (also the saved panorama)."""
+    s = int(round(az_shift)) % 360
+    h["az_offset"] = (h.get("az_offset", 0.0) + s) % 360
+    h["alt_offset"] = h.get("alt_offset", 0.0) + alt_shift
+    a = np.roll(np.asarray(h["alt"], float), s) + alt_shift
+    h["alt"] = [round(float(v), 1) for v in np.clip(a, 0, 90)]
+    try:
+        img = cv2.imread(panorama_path(h.get("name")))
+        if img is not None:
+            img = np.roll(img, s * PANO_PX_PER_DEG, axis=1)
+            dy = int(round(alt_shift * PANO_PX_PER_DEG))
+            if dy:
+                img = np.roll(img, -dy, axis=0)
+                if dy > 0:
+                    img[-dy:] = 0
+                else:
+                    img[:-dy] = 0
+            cv2.imwrite(panorama_path(h.get("name")), img, [cv2.IMWRITE_JPEG_QUALITY, 88])
+    except Exception:
+        pass
+    return h
+
+
+class Rectifier:
+    """Re-projects a wide-angle picture onto an azimuth / altitude grid (relative azimuth, real altitude).
+    In that grid, turning the telescope is a plain sideways shift - unlike the picture itself, where the
+    horizon curves and tilts across a wide lens pointed upwards - so shifts can be measured reliably."""
+    _cache = {}
+
+    def __init__(self, fov, W, H, alt, out_w=SWEEP_W):
+        fw, fh = fov
+        self.fov, self.alt = fov, alt
+        self.az_span, self.alt_span = fw * 0.8, fh * 0.8
+        self.deg_px = self.az_span / out_w
+        out_h = max(16, int(round(self.alt_span / self.deg_px)))
+        az = (np.arange(out_w) + 0.5) * self.deg_px - self.az_span / 2
+        alts = alt + self.alt_span / 2 - (np.arange(out_h) + 0.5) * self.deg_px
+        AZ, ALT = np.meshgrid(az % 360, alts)
+        x, y = altaz_to_pix(AZ, ALT, W, H, 0.0, alt, fw, fh)
+        x, y = np.nan_to_num(x, nan=-1), np.nan_to_num(y, nan=-1)
+        # keep only the part of the grid that lies inside the picture everywhere: an edge that stays put
+        # from picture to picture would look like "no movement"
+        valid = (x >= 0) & (x < W - 1) & (y >= 0) & (y < H - 1)
+        rows = np.where(valid.mean(axis=1) > 0.5)[0]
+        r0, r1 = (rows[0], rows[-1] + 1) if len(rows) else (0, out_h)
+        sub = valid[r0:r1]
+        cols = np.where(sub.all(axis=0))[0]
+        c0, c1 = (cols[0], cols[-1] + 1) if len(cols) else (0, out_w)
+        sub = valid[r0:r1, c0:c1]
+        rows = np.where(sub.all(axis=1))[0]
+        if len(rows):
+            r0, r1 = r0 + rows[0], r0 + rows[-1] + 1
+        self.mx = x[r0:r1, c0:c1].astype(np.float32)
+        self.my = y[r0:r1, c0:c1].astype(np.float32)
+        self.top_alt = alt + self.alt_span / 2 - r0 * self.deg_px
+
+    @classmethod
+    def get(cls, fov, W, H, alt):
+        key = (tuple(fov), W, H, round(alt * 2) / 2)
+        r = cls._cache.get(key)
+        if r is None:
+            r = cls._cache[key] = cls(fov, W, H, key[3])
+        return r
+
+    def __call__(self, gray):
+        g = cv2.remap(gray, self.mx, self.my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        g = cv2.GaussianBlur(g.astype(np.float32), (0, 0), 1.6)
+        return g - cv2.GaussianBlur(g, (0, 0), 12)
