@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.36
+DEEP SKY DWARF  2.37
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -164,6 +164,10 @@ FULL CONTROL
   This PC drives the telescope. The telescope accepts only one controller,
   so the phone app is locked out while Full Control is on. Click Watch Only
   to hand control back. Close the phone app before turning it on.
+  IMPORTANT: after the telescope is turned on, open it in Live in the
+  DWARFLAB app once (until the picture shows), then close the DWARFLAB
+  app completely. Until that has happened the telescope ignores every
+  command from anything else, and Full Control will warn you about it.
   Under the mode buttons (Full Control only):
    Calibrate   - align the telescope with the sky (once per setup). While it
                  runs the button turns red: click it to stop the calibration.

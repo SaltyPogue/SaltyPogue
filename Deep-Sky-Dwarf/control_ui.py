@@ -346,10 +346,14 @@ class ControlUI:
             if old_poller is not None:
                 old_poller.join(timeout=10)      # let its last short status read finish first
             time.sleep(1.0)
+            first_id = dc.GOOD_CLIENT_ID.get(ip, dc.CLIENT_ID)
+            other_id = next(c for c in dc.CLIENT_IDS if c != first_id)
             for attempt in (1, 2):
                 step("Opening the connection..." if attempt == 1 else
                      "No answer yet. Trying a fresh connection (2nd try)...")
-                cs = dc.ControlSession(ip, on_event=lambda k, d: self.events.put(("control", (ip, k, d))))
+                # the 2nd try introduces itself the other way the DWARFLAB app does (DWARF 3 vs mini id)
+                cs = dc.ControlSession(ip, on_event=lambda k, d: self.events.put(("control", (ip, k, d))),
+                                       client_id=first_id if attempt == 1 else other_id)
                 cs.open()
                 try:
                     step("Setting the telescope's clock and location..." + ("  (2nd try)" if attempt == 2 else ""))
@@ -366,7 +370,15 @@ class ControlUI:
                 except dc.TelescopeSilent:
                     cs.close()
                     if attempt == 2:
-                        raise
+                        # tell apart "something else holds control" from "the telescope is stuck"
+                        step("Checking whether the telescope answers quick status checks...")
+                        time.sleep(2)
+                        answers = dc.probe_status(ip)
+                        try:
+                            cs.log.write(f"   quick status check {'ANSWERED' if answers else 'got no answer either'}")
+                        except Exception:
+                            pass
+                        raise dc.TelescopeSilent(dc.SILENT_BUSY_TEXT if answers else dc.SILENT_STUCK_TEXT)
                     time.sleep(3)
                 except Exception:
                     cs.close()
@@ -379,7 +391,8 @@ class ControlUI:
                 self.control = None
                 self.set_panel_note("")
                 title = ("Telescope is busy" if isinstance(res, ds.TelescopeBusy) else
-                         "The telescope isn't answering" if isinstance(res, dc.TelescopeSilent) else
+                         "The telescope isn't answering - open it in Live in the DWARFLAB app first"
+                         if isinstance(res, dc.TelescopeSilent) else
                          "Couldn't take control")
                 extra = "" if isinstance(res, ds.TelescopeBusy) else \
                     f"\n\nA log of what happened was saved to:\n{dc.log_path()}"

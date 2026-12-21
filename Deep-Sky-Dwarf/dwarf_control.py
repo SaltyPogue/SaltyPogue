@@ -45,9 +45,14 @@ def f_msg(n, body):
     return _varint((n << 3) | 2) + _varint(len(body)) + body
 
 
-def packet(module, cmd, data=b""):
+# The DWARFLAB app introduces itself with one of these ids (DAF2 for DWARF II / 3, DAF4 for the mini).
+CLIENT_IDS = (CLIENT_ID, "0000DAF4-0000-1000-8000-00805F9B34FB")
+GOOD_CLIENT_ID = {}                     # ip -> the id a telescope last answered to
+
+
+def packet(module, cmd, data=b"", client_id=CLIENT_ID):
     return (f_int(1, 1) + f_int(2, 20) + f_int(3, 4) + f_int(4, module) + f_int(5, cmd) + f_int(6, 0) +
-            (f_msg(7, data) if data else b"") + f_str(8, CLIENT_ID))
+            (f_msg(7, data) if data else b"") + f_str(8, client_id))
 
 
 # ---------------------------------------------------------------- tables (per model)
@@ -251,12 +256,13 @@ STEP_TEXT = {"set_time": "setting the clock", "set_tz": "setting the time zone",
              "dark_start": "starting dark frames", "wdark_start": "starting dark frames",
              "cali_del": "deleting dark frames", "dark_del": "deleting dark frames", "wdark_del": "deleting dark frames"}
 
+LIVE_FIRST_TEXT = ("Has this telescope been opened in Live in the DWARFLAB app since it was turned on? "
+                   "It won't take commands from anything else until it has.\n\n"
+                   "Open the DWARFLAB app, connect to this telescope and go into its Live view until the "
+                   "picture shows. Then close the DWARFLAB app completely (swipe it away) and click Full Control "
+                   "again.")
 SILENT_TEXT = ("The telescope accepted the connection but isn't answering anything (the live picture can still "
-               "work while this happens).\n\n"
-               "Usually the DWARFLAB phone app is still holding it - for example its end-of-shoot "
-               "Finish screen is open. Tap Finish (or close the pop-up), then swipe the DWARFLAB app away "
-               "completely and try again.\n"
-               "If it still won't answer, turn the telescope off and on again.")
+               "work while this happens).\n\n" + LIVE_FIRST_TEXT)
 
 # "the telescope is still busy with the last shoot" - cleared by finishing it (GO_LIVE)
 BUSY_CODES = (-11501, -11509, -10514, -10507)
@@ -276,6 +282,23 @@ class ControlError(Exception):
 
 class TelescopeSilent(ControlError):
     """The connection opened but the telescope sent nothing back at all."""
+
+
+def probe_status(ip):
+    """A quick separate status visit (what Watch Only does). True if the telescope answered it."""
+    try:
+        st = dst.fetch_status(ip, listen=1.5, capture_listen=0, timeout=5)
+        return bool(st)
+    except Exception:
+        return False
+
+
+SILENT_STUCK_TEXT = ("The telescope isn't answering commands yet (the live picture still works).\n\n" +
+                     LIVE_FIRST_TEXT + "\n\nIf it still won't answer after that, turn the telescope off and on, "
+                     "open it in Live in the DWARFLAB app again, close the app, and retry.")
+SILENT_BUSY_TEXT = ("The telescope answers quick checks but refuses a control connection.\n\n" + LIVE_FIRST_TEXT +
+                    "\n\nIf the DWARFLAB app is still open somewhere (another phone or tablet, or its "
+                    "end-of-shoot Finish screen), tap Finish and swipe it away there too.")
 
 
 def program_folder():
@@ -360,8 +383,9 @@ def get_log():
 class ControlSession:
     """Persistent controller connection. All public methods are thread-safe and blocking."""
 
-    def __init__(self, ip, on_event=None):
+    def __init__(self, ip, on_event=None, client_id=None):
         self.ip = ip
+        self.client_id = client_id or GOOD_CLIENT_ID.get(ip, CLIENT_ID)
         self.on_event = on_event or (lambda kind, data: None)
         self.ws = None
         self.alive = False
@@ -392,7 +416,7 @@ class ControlSession:
     # ---------- connection
 
     def open(self, timeout=6.0):
-        self.log.write(f"connecting to ws://{self.ip}:{CONTROL_PORT}")
+        self.log.write(f"connecting to ws://{self.ip}:{CONTROL_PORT}  (client id ...{self.client_id[4:8]})")
         try:
             self.ws = _WebSocket(self.ip, CONTROL_PORT, timeout=timeout)
         except OSError as e:
@@ -478,7 +502,7 @@ class ControlSession:
         with self._send_lock:
             if not self.alive:
                 raise ControlError("Not connected to the telescope.")
-            self.ws.send_binary(packet(module, cmd, data))
+            self.ws.send_binary(packet(module, cmd, data, self.client_id))
         if cmd not in (14006,):
             self.log.write(f">> {name} (module {module}, cmd {cmd}, {len(data)} bytes)")
 
@@ -725,6 +749,7 @@ class ControlSession:
             try:
                 self.request(name, data, timeout=12)
                 answered += 1
+                GOOD_CLIENT_ID[self.ip] = self.client_id
             except ControlError as e:
                 if not self.alive:
                     raise
@@ -734,8 +759,8 @@ class ControlSession:
                     raise TelescopeSilent(SILENT_TEXT)
                 self.log.write(f"   (continuing without {name}: {e})")
         if answered == 0:
-            raise ControlError("The telescope accepted the connection but didn't answer any command.\n"
-                               "Close the DWARFLAB app on your phone completely, wait 10 seconds, and try again.")
+            raise ControlError("The telescope accepted the connection but didn't answer any command.\n\n" +
+                               LIVE_FIRST_TEXT)
 
     def enter_astro_mode(self):
         self.ok("switch_mode", f_int(1, MODE_DEEP_SKY), what="Switching to astro mode")
