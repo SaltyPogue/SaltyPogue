@@ -54,11 +54,12 @@ import dwarf_schedule as ds
 import dwarf_status as dst
 from control_ui import ControlUI, fmt_time as fmt_clock
 from horizon_ui import HorizonUI
+from live_controls import LiveControlsUI
 from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.32"
+APP_VERSION = "2.33"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -782,7 +783,7 @@ class SkyAnimator:
 
 # --------------------------------------------------------------------------- the app
 
-class App(ControlUI, HorizonUI):
+class App(ControlUI, HorizonUI, LiveControlsUI):
     def __init__(self, root):
         self.root = root
         root.title(APP_NAME)
@@ -1328,6 +1329,7 @@ class App(ControlUI, HorizonUI):
         self._build_pip()
         self._build_frame_clock(name)
         self._build_status_bar()
+        self._build_live_controls()
 
         tele_btn = RoundButton(self, "Telephoto", lambda: self.switch_lens("tele"))
         wide_btn = RoundButton(self, "Wide Angle", lambda: self.switch_lens("wide"))
@@ -1752,6 +1754,7 @@ class App(ControlUI, HorizonUI):
         self._update_lock_status()
         self._update_frame_clock()
         self._update_pip()
+        self._update_live_controls()
         if int(time.time()) != getattr(self, "_bar_sec", 0):     # clock in the status bar, once a second
             self._bar_sec = int(time.time())
             self._render_status_bar()
@@ -2180,6 +2183,7 @@ class App(ControlUI, HorizonUI):
             cv.coords(fc["text"], cx, cy + r + 2)
             cv.coords(fc["label"], cx, cy - r - 12)
         self._render_status_bar()
+        self._layout_live_controls()
 
     def flash_photo(self, text):
         """Brief white flash around the live picture, then PHOTO TAKEN under it for a few seconds."""

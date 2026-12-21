@@ -600,14 +600,8 @@ class ControlUI:
         # one row that fits the panel: the focus buttons are the same height and font as the others
         P["cal_btn_top"] = self.btn(tools, "Calibrate", self.do_calibrate, size=9, padx=7)
         P["cal_btn_top"].pack(side="left")
-        self.btn(tools, "Auto Focus", self.do_autofocus, size=9, padx=7).pack(side="left", padx=(4, 0))
-        self.btn(tools, "EQ Mode", self.open_eq_wizard, size=9, padx=7).pack(side="left", padx=(4, 6))
-        self.lbl(tools, "Focus", 9, C_DIM, True).pack(side="left", padx=(0, 3))
-        for sym, direction in (("\u2212", 1), ("+", 0)):
-            b = self.btn(tools, sym, None, size=9, padx=6)
-            b.bind("<ButtonPress-1>", lambda e, d=direction: self.focus_press(d))
-            b.bind("<ButtonRelease-1>", lambda e: self.focus_release())
-            b.pack(side="left", padx=(0, 3))
+        # focus, autofocus and EQ Mode are on the live view now (Focus button and the "..." menu)
+        self.lbl(tools, "Focus, AF and EQ Mode: on the live view", 9, C_DIM).pack(side="left", padx=(8, 0))
         P["tools"] = tools
         P["tools_item"] = cv.create_window(0, 0, window=tools, anchor="w", state="hidden")
         self.items.append(P["tools_item"])

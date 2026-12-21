@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.32
+DEEP SKY DWARF  2.33
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -161,7 +161,15 @@ FULL CONTROL
   Under the mode buttons (Full Control only):
    Calibrate   - align the telescope with the sky (once per setup). While it
                  runs the button turns red: click it to stop the calibration.
-   Auto Focus  - focus on stars automatically (point at a star field)
+  On the live picture (Full Control), laid out like the DWARFLAB app:
+   Focus (right edge) - opens the focus strip: + (farther / infinity),
+                 the focus position, - (nearer), and AF. Tap + or - for a
+                 small step, hold to keep moving. AF focuses on stars in
+                 astro mode (point at a star field), normally otherwise.
+   T / W (under Focus) - telephoto or wide-angle picture (any mode).
+   Joystick (bottom-left) - drag the knob to move the telescope; the
+                 further out, the faster. Let go to stop.
+   ... (left edge) - menu with EQ Mode:
    EQ Mode     - polar alignment for EQ mode, after focusing. Tilt the
                  DWARF to your latitude on a tripod head or wedge, face it
                  north (south below the equator), then Measure Alignment:
@@ -172,8 +180,6 @@ FULL CONTROL
                  (green). If following the directions makes the numbers
                  grow, tick "Directions backwards?" - it's remembered for
                  that telescope model.
-   Focus - / + - tap for a small step, hold to keep moving
-                 (- = nearer, + = farther / infinity)
   Under the live picture:
    LOCKED ON (pulsing red) + target name - the telescope is tracking it
    SHOOTING (pulsing red) + target, frame # of #, # stacked - capturing

@@ -216,7 +216,7 @@ C = {
     "goto_solar": (3, 11003), "stop_goto": (3, 11004),
     "start_capture": (3, 11005), "stop_capture": (3, 11006), "go_live": (3, 11010),
     "joystick": (6, 14006), "joystick_stop": (6, 14008),
-    "focus_step": (8, 15001), "focus_cont": (8, 15002), "focus_cont_stop": (8, 15003),
+    "normal_af": (8, 15000), "focus_step": (8, 15001), "focus_cont": (8, 15002), "focus_cont_stop": (8, 15003),
     "astro_af": (8, 15004), "astro_af_stop": (8, 15005),
     "sched_sync": (13, 16100), "sched_get_all": (13, 16102), "sched_delete": (13, 16108),
     "switch_mode": (14, 16402), "switch_tech": (14, 16403), "enter_camera": (14, 16404),
@@ -238,7 +238,7 @@ STEP_TEXT = {"set_time": "setting the clock", "set_tz": "setting the time zone",
              "preview_quality": "setting preview quality", "calibrate": "calibrating", "stop_calibrate": "stopping the calibration", "goto_dso": "GoTo",
              "goto_solar": "GoTo", "start_capture": "starting the shoot", "sched_get_all": "reading schedules",
              "sched_sync": "sending the schedule", "sched_delete": "deleting the schedule",
-             "astro_af": "autofocusing", "go_live": "finishing the last shoot",
+             "astro_af": "autofocusing", "normal_af": "autofocusing", "go_live": "finishing the last shoot",
              "eq_start": "checking the EQ alignment", "eq_stop": "stopping the EQ check",
              "start_mosaic": "starting the mosaic"}
 
@@ -565,6 +565,11 @@ class ControlSession:
         elif cmd == 15255:
             self._notice_at[15255] = time.time()          # exposure countdown: a frame is being taken
             self.state["exposing_at"] = time.time()
+        elif cmd in (15278, 15279):                        # autofocus progress notices
+            self._notice_at[cmd] = time.time()
+        elif cmd == 15257:                                 # focus position (shown on the live view)
+            self.state["focus_pos"] = _int(f, 1, bits=32)
+            changed = "status"
         elif cmd == 15288:
             # sent as each long exposure starts (about once per frame while stacking): the frame clock
             self.state["frame_started_at"] = time.time()
@@ -988,6 +993,13 @@ class ControlSession:
 
     def stop_autofocus(self):
         self.request("astro_af_stop", timeout=8)
+
+    def normal_autofocus(self):
+        """Ordinary (daytime / photo mode) autofocus on what's in the middle of the picture."""
+        # done when answered, or once its autofocus notices (15279) have come and then stopped for 3 s
+        self._send_wait("normal_af", timeout=30, what="Autofocus",
+                        done_if=lambda t: self._notice_at.get(15279, 0) >= t and
+                        time.time() - self._notice_at[15279] > 3)
 
     def focus_step(self, direction):
         self.send_nowait("focus_step", f_int(1, direction))
