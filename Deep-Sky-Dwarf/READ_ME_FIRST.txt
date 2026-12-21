@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.35
+DEEP SKY DWARF  2.36
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -152,7 +152,13 @@ LIVE SCREEN (laid out like the DWARFLAB app)
     The pictures are in the camera_pictures folder (dwarf3.png, mini.png).
   * Under the picture: the shoot's exposure, gain and filter on the left
     (known when this app started the shoot); temperature, battery,
-    storage and the time on the right.
+    storage and the time on the right, each with a small icon.
+  * The buttons on the picture fade back when the mouse hasn't moved for
+    a few seconds, so they don't hide the sky; move the mouse and they
+    come straight back.
+  * Short notices (Calibrated, Arrived on target, Focus set, Shoot
+    finished, Dark frames done ...) slide down at the top of the picture
+    for a few seconds: green = done, yellow = stopped, red = failed.
 
 FULL CONTROL
   This PC drives the telescope. The telescope accepts only one controller,

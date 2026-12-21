@@ -166,3 +166,94 @@ def joystick_knob(r=24):
         oy = -R * 0.18 * k
         d.ellipse((c - rr, c + oy - rr, c + rr, c + oy + rr), fill=(g, g, g + 3, 255))
     return _done(im)
+
+
+def faded(im, k):
+    """The same picture at k (0..1) of its opacity."""
+    im = im.copy()
+    a = im.split()[3].point(lambda v: int(v * k))
+    im.putalpha(a)
+    return im
+
+
+# ---------------------------------------------------------------- info-bar icons (16 px tall)
+
+def _rgba(color):
+    if isinstance(color, str):
+        color = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+    return tuple(color[:3]) + (255,)
+
+
+def icon_thermo(color="#ffffff"):
+    im, d = _canvas(12, 18)
+    c = _rgba(color)
+    s = SS
+    d.rounded_rectangle((4 * s, 1 * s, 8 * s, 12 * s), radius=2 * s, outline=c, width=int(1.4 * s))
+    d.ellipse((2 * s, 10 * s, 10 * s, 18 * s - 1), fill=c)
+    d.line((6 * s, 5 * s, 6 * s, 12 * s), fill=c, width=int(1.6 * s))
+    return _done(im, shadow=False)
+
+
+def icon_battery(frac, color="#ffffff", charging=False):
+    im, d = _canvas(26, 18)
+    c = _rgba(color)
+    s = SS
+    d.rounded_rectangle((1 * s, 3 * s, 22 * s, 15 * s), radius=3 * s, outline=c, width=int(1.4 * s))
+    d.rounded_rectangle((22.5 * s, 7 * s, 25 * s, 11 * s), radius=1 * s, fill=c)
+    if frac > 0:
+        d.rounded_rectangle((3.2 * s, 5.2 * s, (3.2 + 16.6 * max(0.08, min(1, frac))) * s, 12.8 * s),
+                            radius=1.5 * s, fill=c)
+    if charging:
+        bolt = [(13 * s, 4 * s), (8 * s, 10 * s), (11.5 * s, 10 * s), (10 * s, 14.5 * s), (15 * s, 8 * s),
+                (11.5 * s, 8 * s)]
+        d.polygon(bolt, fill=(20, 20, 24, 255))
+    return _done(im, shadow=False)
+
+
+def icon_sd(color="#ffffff"):
+    im, d = _canvas(14, 18)
+    c = _rgba(color)
+    s = SS
+    d.polygon([(4 * s, 1 * s), (12 * s, 1 * s), (12 * s, 17 * s), (2 * s, 17 * s), (2 * s, 4 * s)], fill=c)
+    d.rounded_rectangle((2 * s, 1 * s, 12 * s, 17 * s), radius=1.5 * s, outline=c, width=SS)
+    for x in (5, 7.5, 10):
+        d.rectangle(((x - 0.6) * s, 2.5 * s, (x + 0.6) * s, 6 * s), fill=(20, 20, 24, 255))
+    return _done(im, shadow=False)
+
+
+def icon_clock(color="#ffffff"):
+    im, d = _canvas(18, 18)
+    c = _rgba(color)
+    s = SS
+    d.ellipse((1.5 * s, 1.5 * s, 16.5 * s, 16.5 * s), outline=c, width=int(1.5 * s))
+    d.line((9 * s, 9 * s, 9 * s, 4.5 * s), fill=c, width=int(1.5 * s))
+    d.line((9 * s, 9 * s, 12.5 * s, 10.5 * s), fill=c, width=int(1.5 * s))
+    return _done(im, shadow=False)
+
+
+def info_strip(w, h=30):
+    """The rounded bar under the live picture."""
+    im, d = _canvas(w, h)
+    d.rounded_rectangle((0, 0, w * SS - 1, h * SS - 1), radius=h * SS / 2, fill=(22, 22, 26, 235),
+                        outline=(48, 48, 54, 255), width=SS)
+    return _done(im, shadow=False)
+
+
+def toast(text, kind="info", px=14):
+    """A rounded notice: coloured dot + text, sized to the text."""
+    col = {"info": ACCENT_HI, "good": (47, 208, 138, 255), "warn": (242, 193, 78, 255),
+           "bad": (255, 107, 107, 255)}.get(kind, ACCENT_HI)
+    f = font(px * SS)
+    tw = f.getbbox(text)[2]
+    h = px * 2 + 8
+    w = int(tw / SS) + h + 26
+    im, d = _canvas(w + 12, h + 12)
+    o = 6 * SS
+    d.rounded_rectangle((o, o, o + w * SS, o + h * SS), radius=h * SS / 2, fill=(24, 24, 28, 240),
+                        outline=col[:3] + (150,), width=int(1.2 * SS))
+    cy = o + h * SS / 2
+    r = 4.5 * SS
+    dx = o + h * SS / 2
+    d.ellipse((dx - r, cy - r, dx + r, cy + r), fill=col)
+    d.text((dx + h * SS / 2 - 4 * SS, cy), text, font=f, fill=WHITE, anchor="lm")
+    return _done(im)

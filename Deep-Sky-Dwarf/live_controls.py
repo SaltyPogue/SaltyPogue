@@ -10,6 +10,7 @@ Controls drawn on the live view, laid out like the DWARFLAB app (mixed into the 
 The joystick, focus and EQ / DK need Full Control; T / W (which picture you watch) works in both modes.
 """
 import math
+import time
 
 from PIL import ImageTk
 
@@ -19,6 +20,8 @@ from theme import FONT, C_TEXT, C_WARN
 JOY_R = 66                 # joystick ring radius
 BTN_R = 13                 # EQ / DK / T / W button radius
 PILL = (33, 69)            # their rounded box (width, height)
+FADE = 0.4                 # how visible the buttons stay when the mouse is still
+IDLE_FADE_S = 4            # ... after this many seconds
 
 
 class LiveControlsUI:
@@ -29,21 +32,20 @@ class LiveControlsUI:
         # smooth (anti-aliased) pictures for every button - see sprites.py
         P = {}
         try:
-            P["pill"] = ImageTk.PhotoImage(sprites.pill(*PILL))
-            P["strip"] = ImageTk.PhotoImage(sprites.pill(64, 178))
-            for lab in ("EQ", "DK"):
-                P[lab] = ImageTk.PhotoImage(sprites.round_button(BTN_R, lab))
+            src = {"pill": sprites.pill(*PILL), "strip": sprites.pill(64, 178),
+                   "EQ": sprites.round_button(BTN_R, "EQ"), "DK": sprites.round_button(BTN_R, "DK"),
+                   "focus0": sprites.focus_button(False), "focus1": sprites.focus_button(True),
+                   "plus": sprites.round_button(15, glyph="+"), "minus": sprites.round_button(15, glyph="-"),
+                   "af": sprites.round_button(14, "AF", filled=True),
+                   "af_busy": sprites.round_button(14, "AF", active=True),
+                   "joy": sprites.joystick_ring(JOY_R), "knob": sprites.joystick_knob(24)}
             for lab in ("T", "W"):
-                P[lab + "1"] = ImageTk.PhotoImage(sprites.round_button(BTN_R, lab, active=True))
-                P[lab + "0"] = ImageTk.PhotoImage(sprites.round_button(BTN_R, lab, active=False))
-            P["focus0"] = ImageTk.PhotoImage(sprites.focus_button(False))
-            P["focus1"] = ImageTk.PhotoImage(sprites.focus_button(True))
-            P["plus"] = ImageTk.PhotoImage(sprites.round_button(15, glyph="+"))
-            P["minus"] = ImageTk.PhotoImage(sprites.round_button(15, glyph="-"))
-            P["af"] = ImageTk.PhotoImage(sprites.round_button(14, "AF", filled=True))
-            P["af_busy"] = ImageTk.PhotoImage(sprites.round_button(14, "AF", active=True))
-            P["joy"] = ImageTk.PhotoImage(sprites.joystick_ring(JOY_R))
-            P["knob"] = ImageTk.PhotoImage(sprites.joystick_knob(24))
+                src[lab + "1"] = sprites.round_button(BTN_R, lab, active=True)
+                src[lab + "0"] = sprites.round_button(BTN_R, lab, active=False)
+            for k, im in src.items():
+                P[k] = ImageTk.PhotoImage(im)
+                # a faded copy for when the mouse has been still for a while
+                P[k + "_f"] = ImageTk.PhotoImage(sprites.faded(im, FADE))
         except Exception as e:                       # never stop the app over a picture
             print(f"live-view buttons: couldn't draw ({e})")
         L["img"] = P
@@ -85,7 +87,18 @@ class LiveControlsUI:
             cv.tag_bind(L[k], "<B1-Motion>", self._joy_drag)
             cv.tag_bind(L[k], "<ButtonRelease-1>", self._joy_release)
         L["af_note"] = mk(cv.create_text(0, 0, text="", fill=C_WARN, font=(FONT, 10, "bold"), anchor="e"))
+        L["moved"] = time.time()
+        cv.bind("<Motion>", lambda e: self._live_wake(), add="+")
+        cv.bind("<ButtonPress>", lambda e: self._live_wake(), add="+")
         self._lc = L
+
+    def _live_wake(self):
+        L = getattr(self, "_lc", None)
+        if not L:
+            return
+        L["moved"] = time.time()
+        if L.get("faded"):
+            self._update_live_controls()
 
     # ---------------------------------------------------------------- placing and showing
 
@@ -136,7 +149,10 @@ class LiveControlsUI:
         cv = self.canvas
         full = bool(self.current_ip and self.in_control(self.current_ip))
         st = self.control.state if (full and self.control) else {}
-        key = (full, L["focus_open"], self.lens, st.get("focus_pos"), L["af"])
+        faded = (time.time() - L.get("moved", 0) > IDLE_FADE_S and not L.get("drag") and not L["af"]
+                 and not L["focus_open"])
+        L["faded"] = faded
+        key = (full, L["focus_open"], self.lens, st.get("focus_pos"), L["af"], faded)
         if key == L.get("shown") and not force:
             return
         L["shown"] = key
@@ -149,10 +165,13 @@ class LiveControlsUI:
         cv.itemconfigure(L["f_pos"], text=str(pos) if pos is not None else "--")
         P = L["img"]
         if P:
-            cv.itemconfigure(L["focus"], image=P["focus1" if L["focus_open"] else "focus0"])
-            cv.itemconfigure(L["f_af"], image=P["af_busy" if L["af"] else "af"])
-            cv.itemconfigure(L["t"], image=P["T1" if self.lens == "tele" else "T0"])
-            cv.itemconfigure(L["w"], image=P["W1" if self.lens == "wide" else "W0"])
+            f = "_f" if faded else ""
+            for item, name in (("ed_bg", "pill"), ("tw_bg", "pill"), ("eq", "EQ"), ("dk", "DK"),
+                               ("focus", "focus1" if L["focus_open"] else "focus0"), ("strip", "strip"),
+                               ("f_plus", "plus"), ("f_minus", "minus"), ("f_af", "af_busy" if L["af"] else "af"),
+                               ("t", "T1" if self.lens == "tele" else "T0"),
+                               ("w", "W1" if self.lens == "wide" else "W0"), ("joy_ring", "joy"), ("joy_knob", "knob")):
+                cv.itemconfigure(L[item], image=P[name + f])
         for k in ("ed_bg", "eq", "dk", "focus", "strip", "f_plus", "f_pos", "f_minus", "f_af", "af_note", "tw_bg",
                   "t", "w", "joy_ring", "joy_knob"):
             cv.tag_raise(L[k])
@@ -187,6 +206,8 @@ class LiveControlsUI:
             self._update_live_controls()
             self.set_panel_note(("Autofocus failed: " + self.err_text(res)[:60]) if isinstance(res, Exception)
                                 else "Focus set.")
+            self.toast("Autofocus failed" if isinstance(res, Exception) else "Focus set",
+                       kind="bad" if isinstance(res, Exception) else "good")
         self.run_bg(self.control.autofocus if astro else self.control.normal_autofocus, done)
 
     def _joy_vector(self, e):

@@ -56,11 +56,13 @@ from control_ui import ControlUI, fmt_time as fmt_clock
 from horizon_ui import HorizonUI
 from live_controls import LiveControlsUI
 from darks_ui import DarksUI
+from widgets import RoundButton as SmoothButton, style_window
+import sprites
 from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.35"
+APP_VERSION = "2.36"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -580,27 +582,35 @@ def _blend(c1, c2, t):
 
 
 class RoundButton:
-    """Pill-shaped button drawn on the canvas. The active one pulses gently."""
+    """Pill-shaped button on the canvas, drawn smooth (anti-aliased). The active one pulses gently."""
+
+    PULSE_STEPS = 12
 
     def __init__(self, app, text, command, width=184, height=44, size=13):
         self.app, self.cv, self.command = app, app.canvas, command
         self.w, self.h, self.active, self.hover, self.enabled = width, height, False, False, True
         self.tag = f"rb{next(_rb_ids)}"
-        self.glow = self.cv.create_polygon(0, 0, 0, 0, smooth=True, fill="", outline=C_ACCENT, width=6,
-                                           state="hidden", tags=(self.tag,))
-        self.shape = self.cv.create_polygon(0, 0, 0, 0, smooth=True, fill=C_BTN, outline="", tags=(self.tag,))
+        self.glow = self.cv.create_image(0, 0, anchor="center", state="hidden", tags=(self.tag,))
+        self.shape = self.cv.create_image(0, 0, anchor="center", tags=(self.tag,))
         self.label = self.cv.create_text(0, 0, text=text, fill=C_TEXT, font=(FONT, size, "bold"), tags=(self.tag,))
         self.cv.tag_bind(self.tag, "<Button-1>", lambda e: self.enabled and self.command())
         self.cv.tag_bind(self.tag, "<Enter>", lambda e: self._hover(True))
         self.cv.tag_bind(self.tag, "<Leave>", lambda e: self._hover(False))
         app.items += [self.glow, self.shape, self.label]
         app.round_buttons.append(self)
+        self._shown = None
+        self.redraw(0)
+
+    def _img(self, fill, glow=False):
+        import widgets
+        rgb = tuple(int(fill[i:i + 2], 16) for i in (1, 3, 5))
+        if glow:
+            return widgets.ring_image(self.w + 8, self.h + 8, rgb, (self.h + 8) / 2, 3)
+        return widgets.rounded_image(self.w, self.h, rgb, self.h / 2, widgets._mix(rgb, (255, 255, 255), 0.3))
 
     def place(self, cx, cy):
-        x0, y0, x1, y1 = cx - self.w / 2, cy - self.h / 2, cx + self.w / 2, cy + self.h / 2
-        r = self.h / 2
-        self.cv.coords(self.shape, *_round_points(x0, y0, x1, y1, r))
-        self.cv.coords(self.glow, *_round_points(x0 - 3, y0 - 3, x1 + 3, y1 + 3, r + 3))
+        self.cv.coords(self.shape, cx, cy)
+        self.cv.coords(self.glow, cx, cy)
         self.cv.coords(self.label, cx, cy)
 
     def _hover(self, on):
@@ -621,14 +631,22 @@ class RoundButton:
         self.cv.itemconfigure(self.label, fill=C_TEXT if on else "#6a6a72")
 
     def redraw(self, phase):
-        if self.active:
-            t = (math.sin(phase) + 1) / 2                  # 0..1, about one beat per 1.6 s
-            self.cv.itemconfigure(self.shape, fill=_blend(C_ACCENT, C_ACCENT_HOVER, t))
-            self.cv.itemconfigure(self.glow, outline=_blend("#0b3d2e", C_ACCENT_HOVER, t))
-            self.cv.itemconfigure(self.label, fill=C_ON_ACCENT)
-        else:
-            self.cv.itemconfigure(self.shape, fill=C_BTN_HOVER if self.hover else C_BTN)
-            self.cv.itemconfigure(self.label, fill=C_TEXT if self.enabled else "#6a6a72")
+        try:
+            if self.active:
+                t = round((math.sin(phase) + 1) / 2 * self.PULSE_STEPS) / self.PULSE_STEPS   # 0..1, cached steps
+                key = ("a", t)
+                if key != self._shown:
+                    self.cv.itemconfigure(self.shape, image=self._img(_blend(C_ACCENT, C_ACCENT_HOVER, t)))
+                    self.cv.itemconfigure(self.glow, image=self._img(_blend("#0b3d2e", C_ACCENT_HOVER, t), True))
+                self.cv.itemconfigure(self.label, fill=C_ON_ACCENT)
+            else:
+                key = ("h", self.hover)
+                if key != self._shown:
+                    self.cv.itemconfigure(self.shape, image=self._img(C_BTN_HOVER if self.hover else C_BTN))
+                self.cv.itemconfigure(self.label, fill=C_TEXT if self.enabled else "#6a6a72")
+            self._shown = key
+        except Exception:
+            pass
 
 
 _rb_ids = __import__("itertools").count(1)
@@ -959,15 +977,11 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI):
             "card": (C_CARD, C_CARD_HOVER),
         }[kind]
         fg = C_ON_ACCENT if kind == "accent" else C_TEXT
-        b = tk.Button(self.canvas, text=text, command=command, font=(FONT, size, "bold"),
-                      bg=bg, fg=fg, activebackground=hover, activeforeground=fg,
-                      relief="flat", bd=0, padx=padx, pady=pady, cursor="hand2",
-                      highlightthickness=0)
+        b = SmoothButton(self.canvas, text=text, command=command, font=(FONT, size, "bold"),
+                        bg=bg, fg=fg, activebackground=hover, activeforeground=fg, padx=padx, pady=pady)
         if width:
             b.configure(width=width)
         b._colors = (bg, hover)
-        b.bind("<Enter>", lambda e: b.configure(bg=b._colors[1]))
-        b.bind("<Leave>", lambda e: b.configure(bg=b._colors[0]))
         item = self.canvas.create_window(0, 0, window=b)
         self.items.append(item)
         self.widgets.append(b)
@@ -979,11 +993,51 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI):
         button._colors = (bg, hover)
         button.configure(bg=bg, fg=fg, activebackground=hover, activeforeground=fg)
 
-    def toast(self, message, seconds=3.5):
+    def toast(self, message, seconds=3.5, kind="info"):
+        """A short notice that slides down at the top of the live picture (or near the bottom on other
+        screens), stays a moment and slides away. kind: info / good / warn / bad (the dot's colour)."""
+        cv = self.canvas
+        old = getattr(self, "_toast", None)
+        if old:
+            for a in old["afters"]:
+                try:
+                    self.root.after_cancel(a)
+                except Exception:
+                    pass
+            cv.delete(old["item"])
         w, h = self.size()
-        item = self.canvas.create_text(w / 2, h - 132, text=message, fill=C_ACCENT_HOVER,
-                                       font=(FONT, 13, "bold"))
-        self.root.after(int(seconds * 1000), lambda: self.canvas.delete(item))
+        area = getattr(self, "_video_area", None) if getattr(self, "_viewer", None) else None
+        x, y = ((area[0] + area[2]) / 2, area[1] + 34) if area else (w / 2, h - 132)
+        T = {"afters": [], "msg": message, "kind": kind}
+        try:
+            T["photo"] = ImageTk.PhotoImage(sprites.toast(message, kind))
+            item = cv.create_image(x, y - 22, image=T["photo"], anchor="center")
+        except Exception:
+            item = cv.create_text(x, y, text=message, fill=C_ACCENT_HOVER, font=(FONT, 13, "bold"))
+        T["item"] = item
+        self._toast = T
+        cv.tag_raise(item)
+
+        def move(dy, steps, then=None):
+            def step(i):
+                if self._toast is not T:
+                    return
+                cv.move(item, 0, dy / steps)
+                if i + 1 < steps:
+                    T["afters"].append(self.root.after(16, lambda: step(i + 1)))
+                elif then:
+                    then()
+            step(0)
+
+        def gone():
+            if self._toast is T:
+                cv.delete(item)
+                self._toast = None
+        if cv.type(item) == "image":
+            move(22, 8)
+            T["afters"].append(self.root.after(int(seconds * 1000), lambda: move(-22, 8, gone)))
+        else:
+            T["afters"].append(self.root.after(int(seconds * 1000), gone))
 
     # ----- background
 
@@ -1195,9 +1249,9 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI):
 
         for text, cmd, bg in (("Try to Connect", lambda: (d.destroy(), self.show_viewer(ip)), C_ACCENT),
                               ("Forget It", forget, C_BTN), ("Cancel", d.destroy, C_BTN)):
-            tk.Button(row, text=text, command=cmd, font=(FONT, 12, "bold"), bg=bg,
-                      fg=C_ON_ACCENT if bg == C_ACCENT else C_TEXT, relief="flat", bd=0,
-                      padx=18, pady=8, cursor="hand2").pack(side="left", padx=6)
+            SmoothButton(row, text=text, command=cmd, font=(FONT, 12, "bold"), bg=bg,
+                        activebackground=C_ACCENT_HOVER if bg == C_ACCENT else C_BTN_HOVER,
+                        fg=C_ON_ACCENT if bg == C_ACCENT else C_TEXT, padx=18, pady=8).pack(side="left", padx=6)
 
     # ----- dialogs
 
@@ -1215,6 +1269,7 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI):
         x = self.root.winfo_rootx() + (self.root.winfo_width() - width) // 2
         y = self.root.winfo_rooty() + (self.root.winfo_height() - height) // 2
         d.geometry(f"{width}x{height}+{max(x, 0)}+{max(y, 0)}")
+        self.dialog_chrome(d)
         d.grab_set()
         return d
 
@@ -1246,9 +1301,9 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI):
         row = tk.Frame(d, bg=C_PANEL)
         row.pack(pady=10)
         for text, cmd, bg in (("Connect", go, C_ACCENT), ("Cancel", d.destroy, C_BTN)):
-            tk.Button(row, text=text, command=cmd, font=(FONT, 13, "bold"), bg=bg,
-                      fg=C_ON_ACCENT if bg == C_ACCENT else C_TEXT, relief="flat", bd=0,
-                      padx=24, pady=8, cursor="hand2").pack(side="left", padx=8)
+            SmoothButton(row, text=text, command=cmd, font=(FONT, 13, "bold"), bg=bg,
+                        activebackground=C_ACCENT_HOVER if bg == C_ACCENT else C_BTN_HOVER,
+                        fg=C_ON_ACCENT if bg == C_ACCENT else C_TEXT, padx=24, pady=8).pack(side="left", padx=8)
         entry.bind("<Return>", go)
 
     def show_help(self):
@@ -1288,8 +1343,8 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI):
             "Unofficial tool, not made by or affiliated with DWARFLAB."
         )
         tk.Label(d, text=text, font=(FONT, 11), bg=C_PANEL, fg=C_TEXT, justify="left").pack(padx=26, pady=(20, 10))
-        tk.Button(d, text="Close", command=d.destroy, font=(FONT, 13, "bold"), bg=C_ACCENT, fg=C_ON_ACCENT,
-                  relief="flat", bd=0, padx=26, pady=8, cursor="hand2").pack(pady=6)
+        SmoothButton(d, text="Close", command=d.destroy, font=(FONT, 13, "bold"), bg=C_ACCENT, fg=C_ON_ACCENT,
+                    activebackground=C_ACCENT_HOVER, padx=26, pady=8).pack(pady=6)
 
     # ----- viewer screen
 
@@ -2076,22 +2131,29 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI):
                 cv.itemconfigure(fc["img"], image=fc["photo"])
 
     def _build_status_bar(self):
-        """One line under the live view, like the DWARFLAB app: the shoot's settings on the left;
-        temperature, battery, storage and the time on the right."""
+        """One line under the live view, like the DWARFLAB app, on a rounded bar: the shoot's settings on
+        the left; temperature, battery, storage and the time on the right, each with a small drawn icon."""
         cv = self.canvas
-        sb = {}
+        sb = {"imgs": {}}
+        sb["strip"] = cv.create_image(0, 0, anchor="w")
         sb["settings"] = self.add_text("", 11, C_TEXT, bold=True, anchor="w")
-        sb["temp"] = self.add_text("", 11, C_TEXT, bold=True, anchor="e")
-        sb["batt_txt"] = self.add_text("", 11, C_TEXT, bold=True, anchor="e")
-        sb["batt_body"] = cv.create_rectangle(0, 0, 0, 0, outline=C_TEXT, width=1)
-        sb["batt_fill"] = cv.create_rectangle(0, 0, 0, 0, fill=C_TEXT, outline="")
-        sb["batt_nub"] = cv.create_rectangle(0, 0, 0, 0, fill=C_TEXT, outline="")
-        sb["sd"] = cv.create_polygon(0, 0, 0, 0, fill=C_TEXT, outline="")
-        sb["store_txt"] = self.add_text("", 11, C_TEXT, bold=True, anchor="e")
-        sb["sep"] = self.add_text("|", 11, C_DIM, anchor="e")
-        sb["clock"] = self.add_text("", 11, C_TEXT, bold=True, anchor="e")
-        self.items += [sb["batt_body"], sb["batt_fill"], sb["batt_nub"], sb["sd"]]
+        for k in ("temp", "batt", "store", "clock"):
+            sb[k + "_ic"] = cv.create_image(0, 0, anchor="e")
+            sb[k + "_txt"] = self.add_text("", 11, C_TEXT, bold=True, anchor="e")
+        self.items += [sb["strip"]] + [sb[k + "_ic"] for k in ("temp", "batt", "store", "clock")]
         self._sbar = sb
+
+    def _sbar_img(self, key, make):
+        imgs = self._sbar["imgs"]
+        if key not in imgs:
+            try:
+                imgs[key] = ImageTk.PhotoImage(make())
+            except Exception:
+                imgs[key] = ""
+            if len(imgs) > 60:
+                for k in list(imgs)[:20]:
+                    imgs.pop(k, None)
+        return imgs[key]
 
     def _text_w(self, item, fallback):
         try:
@@ -2121,37 +2183,44 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI):
         cv.itemconfigure(sb["settings"], text="    ".join(parts + ([target.strip()] if target else [])))
         # right side
         tc = d.get("temp_c", d.get("sensor_temp_c"))
-        cv.itemconfigure(sb["temp"], text=f"{tc * 9 / 5 + 32:.0f}\u00b0F" if tc is not None else "--\u00b0F",
-                         fill=C_TEXT if tc is None or tc < 45 else yellow)
+        tcol = C_TEXT if tc is None or tc < 45 else yellow
+        cv.itemconfigure(sb["temp_txt"], text=f"{tc * 9 / 5 + 32:.0f}\u00b0F" if tc is not None else "--\u00b0F",
+                         fill=tcol)
         b = d.get("battery")
         bcol = C_TEXT if b is None else green if d.get("charging") else C_TEXT if b > 20 else red
         cv.itemconfigure(sb["batt_txt"], text=f"{b}%" if b is not None else "--", fill=bcol)
         free = d.get("storage_free")
-        cv.itemconfigure(sb["store_txt"], text=(f"{free:.1f}GB" if free < 10 else f"{free:.0f}GB") if free is not None
-                         else "--", fill=C_TEXT if free is None or free > 2 else red)
-        cv.itemconfigure(sb["clock"], text=datetime.now().strftime("%I:%M %p").lstrip("0"))
+        scol = C_TEXT if free is None or free > 2 else red
+        cv.itemconfigure(sb["store_txt"], text=(f"{free:.1f}GB" if free < 10 else f"{free:.0f}GB")
+                         if free is not None else "--", fill=scol)
+        cv.itemconfigure(sb["clock_txt"], text=datetime.now().strftime("%I:%M %p").lstrip("0"))
+        frac = round(max(0.0, min(1.0, (b or 0) / 100)) * 10) / 10
+        icons = {"temp": ("t", tcol, lambda: sprites.icon_thermo(tcol)),
+                 "batt": (f"b{frac}{bcol}{bool(d.get('charging'))}", bcol,
+                          lambda: sprites.icon_battery(frac, bcol, bool(d.get("charging")))),
+                 "store": ("s" + scol, scol, lambda: sprites.icon_sd(scol)),
+                 "clock": ("c", C_TEXT, lambda: sprites.icon_clock(C_DIM))}
+        for k, (key, col, make) in icons.items():
+            cv.itemconfigure(sb[k + "_ic"], image=self._sbar_img(key + col, make))
         # place right to left (widths change with the numbers)
         x0, _, x1, bottom = self._video_area
         y = bottom + 20
-        x = x1 - 4
-        cv.coords(sb["clock"], x, y)
-        x -= self._text_w(sb["clock"], 64) + 10
-        cv.coords(sb["sep"], x, y)
-        x -= self._text_w(sb["sep"], 6) + 10
-        cv.coords(sb["store_txt"], x, y)
-        x -= self._text_w(sb["store_txt"], 44) + 5
-        cv.coords(sb["sd"], x - 10, y - 7, x - 3, y - 7, x, y - 4, x, y + 7, x - 10, y + 7)
-        x -= 22
-        cv.coords(sb["batt_txt"], x, y)
-        x -= self._text_w(sb["batt_txt"], 36) + 6
-        cv.coords(sb["batt_nub"], x - 2, y - 2, x, y + 2)
-        cv.coords(sb["batt_body"], x - 20, y - 5, x - 2, y + 5)
-        frac = max(0.0, min(1.0, (b or 0) / 100))
-        cv.coords(sb["batt_fill"], x - 18, y - 3, x - 18 + 14 * frac, y + 3)
-        cv.itemconfigure(sb["batt_fill"], fill=bcol, state="normal" if b else "hidden")
-        x -= 34
-        cv.coords(sb["temp"], x, y)
-        cv.coords(sb["settings"], x0 + 4, y)
+        if sb.get("strip_w") != int(x1 - x0):
+            sb["strip_w"] = int(x1 - x0)
+            sb["strip_img"] = self._sbar_img(f"strip{sb['strip_w']}", lambda: sprites.info_strip(sb["strip_w"], 30))
+            cv.itemconfigure(sb["strip"], image=sb["strip_img"])
+        cv.coords(sb["strip"], x0, y)
+        x = x1 - 16
+        for k, fallback in (("clock", 64), ("store", 44), ("batt", 36), ("temp", 40)):
+            cv.coords(sb[k + "_txt"], x, y)
+            x -= self._text_w(sb[k + "_txt"], fallback) + 6
+            cv.coords(sb[k + "_ic"], x, y)
+            x -= {"clock": 18, "store": 14, "batt": 26, "temp": 12}[k] + 18
+        cv.coords(sb["settings"], x0 + 16, y)
+        cv.tag_raise(sb["strip"])
+        for k in ("settings", "temp_txt", "temp_ic", "batt_txt", "batt_ic", "store_txt", "store_ic", "clock_txt",
+                  "clock_ic"):
+            cv.tag_raise(sb[k])
 
     def _layout_live_overlay(self):
         if not getattr(self, "_video_area", None):
@@ -2291,7 +2360,7 @@ def main():
             pass
     root = tk.Tk()
     root.withdraw()                     # main window stays hidden during the start-up pause
-    show_startup_screen(root, SPLASH_SECONDS, lambda: (root.deiconify(), App(root)))
+    show_startup_screen(root, SPLASH_SECONDS, lambda: (root.deiconify(), style_window(root), App(root)))
     root.mainloop()
 
 

@@ -6,6 +6,8 @@ Opened from the DK button on the live view (Full Control needed).
 """
 import tkinter as tk
 
+from widgets import RoundButton
+
 from theme import (FONT, C_TEXT, C_DIM, C_ACCENT, C_ON_ACCENT, C_PANEL, C_FIELD, C_GOOD, C_WARN, C_BAD,
                    C_BTN)
 
@@ -42,8 +44,8 @@ class DarksUI:
         tabs.pack(pady=(12, 4))
         S["tab_btns"] = {}
         for cam, text in (("tele", "Tele"), ("wide", "Wide")):
-            b = tk.Button(tabs, text=text, font=(FONT, 12, "bold"), relief="flat", bd=0, padx=26, pady=5,
-                          command=lambda c=cam: pick_tab(c))
+            b = RoundButton(tabs, text=text, font=(FONT, 12, "bold"), padx=26, pady=5,
+                            command=lambda c=cam: pick_tab(c))
             b.pack(side="left", padx=2)
             S["tab_btns"][cam] = b
 
@@ -232,8 +234,11 @@ class DarksUI:
                 if isinstance(r, Exception):
                     msg = self.err_text(r)
                     stopped = "stopped" in msg.lower()
+                    self.toast("Dark frames stopped" if stopped else "Dark frames didn't work",
+                               kind="warn" if stopped else "bad")
                     refresh(msg if stopped else "Dark frames didn't work: " + msg, C_WARN if stopped else C_BAD)
                 else:
+                    self.toast("Dark frames done", kind="good")
                     refresh("Dark frames done. The telescope uses them for shoots with the same settings.",
                             C_GOOD)
             d.after(1000, tick)

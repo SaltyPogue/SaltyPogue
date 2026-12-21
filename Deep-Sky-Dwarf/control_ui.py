@@ -17,6 +17,8 @@ from pathlib import Path
 
 from PIL import Image, ImageTk
 
+from widgets import RoundButton, style_window
+
 import dwarf_album as dal
 import dwarf_atlas as da
 import dwarf_status as dst
@@ -124,7 +126,13 @@ class ControlUI:
         y = parent.winfo_rooty() + max((parent.winfo_height() - h) // 2, 0)
         d.geometry(f"{w}x{h}+{x}+{y}")
         d.minsize(min(w, 600), min(h, 400))
+        self.dialog_chrome(d)
         return d
+
+    def dialog_chrome(self, d):
+        """The look every window shares: dark title bar, rounded corners (Windows 11), thin green line on top."""
+        tk.Frame(d, bg=C_ACCENT, height=3).place(x=0, y=0, relwidth=1)
+        style_window(d)
 
     def lbl(self, parent, text="", size=11, color=C_TEXT, bold=False, **kw):
         return tk.Label(parent, text=text, font=(FONT, size, "bold" if bold else "normal"), bg=parent["bg"],
@@ -133,12 +141,10 @@ class ControlUI:
     def btn(self, parent, text, cmd, kind="normal", size=11, padx=12, **kw):
         bg, hover = (C_ACCENT, C_ACCENT_HOVER) if kind == "accent" else (C_BTN, C_BTN_HOVER)
         fg = C_ON_ACCENT if kind == "accent" else C_TEXT
-        b = tk.Button(parent, text=text, command=cmd, font=(FONT, size, "bold"), bg=bg, fg=fg, relief="flat", bd=0,
-                      activebackground=hover, activeforeground=fg, cursor="hand2", padx=padx, pady=5,
-                      highlightthickness=0, disabledforeground="#6a6a72", **kw)
+        b = RoundButton(parent, text=text, command=cmd, font=(FONT, size, "bold"), bg=bg, fg=fg,
+                        activebackground=hover, activeforeground=fg, padx=padx, pady=5,
+                        disabledforeground="#6a6a72", **kw)
         b._c = (bg, hover)
-        b.bind("<Enter>", lambda e: b.configure(bg=b._c[1]) if str(b["state"]) != "disabled" else None)
-        b.bind("<Leave>", lambda e: b.configure(bg=b._c[0]))
         return b
 
     def entry(self, parent, width=12, text=""):
@@ -568,6 +574,9 @@ class ControlUI:
             text = {"running": "Moving to the target...", "plate solving": "Fine-tuning position (recognising stars)...",
                     "stopped": "Arrived on target. You can start a shoot.", "idle": ""}.get(st, st)
             P["goto_status"].configure(text=text, fg=C_GOOD if st == "stopped" else C_TEXT)
+            if st == "stopped" and getattr(self, "_last_goto_st", None) in ("running", "plate solving"):
+                self.toast("Arrived on target", kind="good")
+            self._last_goto_st = st
         if kind in ("status", "capture"):
             p = data.get("progress")
             if data.get("capturing") and p:
@@ -579,6 +588,8 @@ class ControlUI:
                 P["shoot_status"].configure(text="Shooting...", fg=C_WARN)
             elif kind == "capture" and not getattr(self, "_stopping_shoot", False) and \
                     not P["shoot_status"].cget("text").startswith("Shoot stopped and saved"):
+                if not P["shoot_status"].cget("text").startswith("Shoot finished"):
+                    self.toast("Shoot finished - saved on the telescope", kind="good")
                 P["shoot_status"].configure(text="Shoot finished. It's saved on the telescope.", fg=C_GOOD)
 
     # ------------------------------------------------------------------ control panel (right side of viewer)
@@ -698,10 +709,10 @@ class ControlUI:
         for i, (sym, angle) in enumerate(arrows):
             r, c = divmod(i, 3)
             if sym is None:
-                b = tk.Button(pad, text="STOP", font=(FONT, 10, "bold"), bg="#5a1f2a", fg=C_TEXT, relief="flat",
+                b = RoundButton(pad, text="STOP", font=(FONT, 10, "bold"), bg="#5a1f2a", fg=C_TEXT, relief="flat",
                               width=6, height=3, activebackground="#7a2a38", command=self.drive_stop, cursor="hand2")
             else:
-                b = tk.Button(pad, text=sym, font=(FONT, 18, "bold"), bg=C_BTN, fg=C_TEXT, relief="flat", width=3,
+                b = RoundButton(pad, text=sym, font=(FONT, 18, "bold"), bg=C_BTN, fg=C_TEXT, relief="flat", width=3,
                               height=1, activebackground=C_BTN_HOVER, cursor="hand2")
                 b.bind("<ButtonPress-1>", lambda e, a=angle: self.drive_start(a))
                 b.bind("<ButtonRelease-1>", lambda e: self.drive_stop())
@@ -726,7 +737,7 @@ class ControlUI:
         for n, b in P["speed_btns"].items():
             bg = C_ACCENT if n == name else C_BTN
             b._c = (bg, C_ACCENT_HOVER if n == name else C_BTN_HOVER)
-            b.configure(bg=bg, fg=C_ON_ACCENT if n == name else C_TEXT)
+            b.configure(bg=bg, activebackground=b._c[1], fg=C_ON_ACCENT if n == name else C_TEXT)
 
     def drive_start(self, angle):
         if not self.control:
@@ -1013,12 +1024,15 @@ class ControlUI:
             if isinstance(res, Exception) and "stopped" in str(res).lower():
                 P["cal_status"].configure(text="Calibration stopped.", fg=C_WARN)
                 self.set_panel_note("Calibration stopped.")
+                self.toast("Calibration stopped", kind="warn")
             elif isinstance(res, Exception):
                 P["cal_status"].configure(text=self.err_text(res), fg=C_BAD)
                 self.set_panel_note("Calibration failed: " + self.err_text(res)[:60])
+                self.toast("Calibration failed", 5, kind="bad")
             else:
                 P["cal_status"].configure(text="Calibrated. Ready for GoTo.", fg=C_GOOD)
                 self.set_panel_note("Calibrated. Ready for GoTo.")
+                self.toast("Calibrated - ready for GoTo", kind="good")
                 self._auto_align_horizon()
         self.run_bg(self.control.calibrate, done)
 
@@ -1047,6 +1061,8 @@ class ControlUI:
         def done(res):
             self.set_panel_note(("Autofocus failed: " + self.err_text(res)[:60]) if isinstance(res, Exception)
                                 else "Focus set.")
+            self.toast("Autofocus failed" if isinstance(res, Exception) else "Focus set",
+                       kind="bad" if isinstance(res, Exception) else "good")
         self.run_bg(self.control.autofocus, done)
 
     def focus_press(self, direction):
@@ -1240,9 +1256,9 @@ class ControlUI:
         trow.pack(pady=6, fill="x", padx=14)
         big = dict(font=(FONT, 11, "bold"), relief="flat", cursor="hand2", pady=6, fg="#ffffff",
                    disabledforeground="#6a6a72")
-        P["tl_start"] = tk.Button(trow, text="\u25b6  Start Timelapse", bg=C_ACCENT, activebackground=C_ACCENT_HOVER,
+        P["tl_start"] = RoundButton(trow, text="\u25b6  Start Timelapse", bg=C_ACCENT, activebackground=C_ACCENT_HOVER,
                                   activeforeground="#ffffff", command=self.do_start_timelapse, **big)
-        P["tl_stop"] = tk.Button(trow, text="\u25a0  Stop Timelapse", bg="#c0392b", activebackground="#e04a3a",
+        P["tl_stop"] = RoundButton(trow, text="\u25a0  Stop Timelapse", bg="#c0392b", activebackground="#e04a3a",
                                  activeforeground="#ffffff", command=self.do_stop_timelapse, **big)
         P["tl_start"].pack(side="left", expand=True, fill="x")
         P["tl_stop"].pack(side="left", expand=True, fill="x", padx=(6, 0))
