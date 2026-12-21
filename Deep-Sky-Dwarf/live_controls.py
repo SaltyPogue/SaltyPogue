@@ -1,12 +1,13 @@
 """
 Controls drawn on the live view, laid out like the DWARFLAB app (mixed into the App):
 
-  left edge      picture-in-picture toggle (dwarf_viewer), "..." menu with EQ Mode
+  left edge      picture-in-picture toggle (dwarf_viewer); EQ / DK box, centred top to bottom
+                 (EQ = EQ mode setup, DK = dark frames)
   bottom-left    joystick (drag the knob; the further out, the faster)
   right edge     Focus button: opens the focus strip (+, focus position, -, AF);
                  T / W lens switch below it
 
-The joystick, focus and "..." need Full Control; T / W (which picture you watch) works in both modes.
+The joystick, focus and EQ / DK need Full Control; T / W (which picture you watch) works in both modes.
 """
 import math
 import time
@@ -27,27 +28,29 @@ def _round(x0, y0, x1, y1, r):
 class LiveControlsUI:
     def _build_live_controls(self):
         cv = self.canvas
-        L = {"focus_open": False, "menu_open": False, "drag": False, "af": False}
+        L = {"focus_open": False, "drag": False, "af": False}
         mk = lambda item: (self.items.append(item), item)[1]
 
-        # "..." (more) on the left edge, with its menu
-        L["more_bg"] = mk(cv.create_oval(0, 0, 0, 0, outline=C_TEXT, width=2, fill="#000000"))
-        L["more_txt"] = mk(cv.create_text(0, 0, text="\u22ef", fill=C_TEXT, font=(FONT, 14, "bold")))
-        L["menu_bg"] = mk(cv.create_polygon(0, 0, 0, 0, smooth=True, fill=PANEL_BG, outline="#3a3a42",
-                                            state="hidden"))
-        L["menu_eq"] = mk(cv.create_text(0, 0, text="\u25e2  EQ Mode", fill=C_TEXT, font=(FONT, 12, "bold"),
-                                         anchor="w", state="hidden"))
-        for k in ("more_bg", "more_txt"):
-            cv.tag_bind(L[k], "<Button-1>", lambda e: self._toggle_menu())
-        cv.tag_bind(L["menu_eq"], "<Button-1>", lambda e: self._menu_eq())
-        cv.tag_bind(L["menu_bg"], "<Button-1>", lambda e: self._menu_eq())
+        # EQ / DK box on the left edge (same look as T / W)
+        L["ed_bg"] = mk(cv.create_polygon(0, 0, 0, 0, smooth=True, fill=PANEL_BG, outline=""))
+        L["eq_c"] = mk(cv.create_oval(0, 0, 0, 0, fill="#000000", outline=""))
+        L["eq"] = mk(cv.create_text(0, 0, text="EQ", fill=C_TEXT, font=(FONT, 11, "bold")))
+        L["dk_c"] = mk(cv.create_oval(0, 0, 0, 0, fill="#000000", outline=""))
+        L["dk"] = mk(cv.create_text(0, 0, text="DK", fill=C_TEXT, font=(FONT, 11, "bold")))
+        for k in ("eq_c", "eq"):
+            cv.tag_bind(L[k], "<Button-1>", lambda e: self._press_eq())
+        for k in ("dk_c", "dk"):
+            cv.tag_bind(L[k], "<Button-1>", lambda e: self._press_dk())
 
-        # Focus button and its strip
-        L["focus_icon"] = mk(cv.create_rectangle(0, 0, 0, 0, outline=C_ACCENT, width=2, dash=(6, 4)))
-        L["focus_plus"] = mk(cv.create_text(0, 0, text="+", fill=C_ACCENT, font=(FONT, 13, "bold")))
-        L["focus_lbl"] = mk(cv.create_text(0, 0, text="Focus", fill=C_ACCENT, font=(FONT, 11, "bold")))
-        for k in ("focus_icon", "focus_plus", "focus_lbl"):
-            cv.tag_bind(L[k], "<Button-1>", lambda e: self._toggle_focus())
+        # Focus button: rounded corner brackets around a +, "Focus" under it
+        L["focus_corners"] = [mk(cv.create_line(0, 0, 0, 0, fill=C_ACCENT, width=2, smooth=True,
+                                                capstyle="round", joinstyle="round")) for _ in range(4)]
+        L["focus_cross"] = [mk(cv.create_line(0, 0, 0, 0, fill=C_ACCENT, width=2, capstyle="round"))
+                            for _ in range(2)]
+        L["focus_hit"] = mk(cv.create_polygon(0, 0, 0, 0, smooth=True, fill=PANEL_BG, outline=""))
+        L["focus_lbl"] = mk(cv.create_text(0, 0, text="Focus", fill=C_ACCENT, font=(FONT, 10, "bold")))
+        for item in [L["focus_hit"], L["focus_lbl"]] + L["focus_corners"] + L["focus_cross"]:
+            cv.tag_bind(item, "<Button-1>", lambda e: self._toggle_focus())
         L["strip"] = mk(cv.create_polygon(0, 0, 0, 0, smooth=True, fill=PANEL_BG, outline="", state="hidden"))
         L["f_plus_c"] = mk(cv.create_oval(0, 0, 0, 0, outline=C_TEXT, width=2, state="hidden"))
         L["f_plus"] = mk(cv.create_text(0, 0, text="+", fill=C_TEXT, font=(FONT, 15, "bold"), state="hidden"))
@@ -94,17 +97,24 @@ class LiveControlsUI:
             return
         cv = self.canvas
         x0, y0, x1, y1 = self._video_area
-        # "..." below the picture-in-picture toggle
-        mx, my = x0 + 22, y0 + 72
-        cv.coords(L["more_bg"], mx - 15, my - 15, mx + 15, my + 15)
-        cv.coords(L["more_txt"], mx, my - 1)
-        cv.coords(L["menu_bg"], *_round(mx + 24, my - 22, mx + 190, my + 22, 12))
-        cv.coords(L["menu_eq"], mx + 40, my)
+        # EQ / DK on the left edge, centred top to bottom
+        ex, ey = x0 + 28, (y0 + y1) / 2
+        cv.coords(L["ed_bg"], *_round(ex - 22, ey - 46, ex + 22, ey + 46, 22))
+        for key, cy in (("eq", ey - 22), ("dk", ey + 22)):
+            cv.coords(L[key + "_c"], ex - 17, cy - 17, ex + 17, cy + 17)
+            cv.coords(L[key], ex, cy)
         # Focus button on the right edge, about a third of the way down
         fx, fy = x1 - 52, y0 + (y1 - y0) * 0.30
-        cv.coords(L["focus_icon"], fx - 14, fy - 26, fx + 14, fy - 2)
-        cv.coords(L["focus_plus"], fx, fy - 14)
-        cv.coords(L["focus_lbl"], fx, fy + 12)
+        bx0, by0, bx1, by1, k, rr = fx - 15, fy - 29, fx + 15, fy - 1, 8, 4
+        for item, (cx, cy, sx_, sy_) in zip(L["focus_corners"], ((bx0, by0, 1, 1), (bx1, by0, -1, 1),
+                                                                 (bx1, by1, -1, -1), (bx0, by1, 1, -1))):
+            # an L with a small rounded corner: down the side, round the corner, along the edge
+            cv.coords(item, cx, cy + sy_ * k, cx, cy + sy_ * rr, cx, cy, cx + sx_ * rr, cy, cx + sx_ * k, cy)
+        cx, cy = fx, (by0 + by1) / 2
+        cv.coords(L["focus_cross"][0], cx - 5, cy, cx + 5, cy)
+        cv.coords(L["focus_cross"][1], cx, cy - 5, cx, cy + 5)
+        cv.coords(L["focus_hit"], *_round(fx - 27, by0 - 9, fx + 27, fy + 22, 14))
+        cv.coords(L["focus_lbl"], fx, fy + 11)
         # the strip opens to its left
         sx = fx - 100
         cv.coords(L["strip"], *_round(sx - 32, fy - 78, sx + 32, fy + 100, 18))
@@ -150,14 +160,13 @@ class LiveControlsUI:
         cv = self.canvas
         full = bool(self.current_ip and self.in_control(self.current_ip))
         st = self.control.state if (full and self.control) else {}
-        key = (full, L["focus_open"], L["menu_open"], self.lens, st.get("focus_pos"), L["af"])
+        key = (full, L["focus_open"], self.lens, st.get("focus_pos"), L["af"])
         if key == L.get("shown") and not force:
             return
         L["shown"] = key
         show = lambda items, on: [cv.itemconfigure(i, state="normal" if on else "hidden") for i in items]
-        show([L["more_bg"], L["more_txt"], L["focus_icon"], L["focus_plus"], L["focus_lbl"], L["joy_ring"],
-              L["joy_knob"]] + L["joy_arrows"] + L["joy_diag"], full)
-        show([L["menu_bg"], L["menu_eq"]], full and L["menu_open"])
+        show([L["ed_bg"], L["eq_c"], L["eq"], L["dk_c"], L["dk"], L["focus_hit"], L["focus_lbl"], L["joy_ring"],
+              L["joy_knob"]] + L["focus_corners"] + L["focus_cross"] + L["joy_arrows"] + L["joy_diag"], full)
         show([L["strip"], L["f_plus_c"], L["f_plus"], L["f_pos"], L["f_minus_c"], L["f_minus"], L["f_af_c"],
               L["f_af"]], full and L["focus_open"])
         show([L["af_note"]], full and L["focus_open"] and L["af"])
@@ -165,15 +174,14 @@ class LiveControlsUI:
         pos = st.get("focus_pos")
         cv.itemconfigure(L["f_pos"], text=str(pos) if pos is not None else "--")
         on = C_ACCENT if L["focus_open"] else C_TEXT
-        cv.itemconfigure(L["focus_icon"], outline=on)
-        cv.itemconfigure(L["focus_plus"], fill=on)
-        cv.itemconfigure(L["focus_lbl"], fill=on)
+        for i in L["focus_corners"] + L["focus_cross"] + [L["focus_lbl"]]:
+            cv.itemconfigure(i, fill=on)
         for k, lens in (("t", "tele"), ("w", "wide")):
             active = self.lens == lens
             cv.itemconfigure(L[k + "_c"], fill="#0e0e10" if active else "#000000")
             cv.itemconfigure(L[k], fill=C_ACCENT_HOVER if active else C_DIM)
-        items = ([L["more_bg"], L["more_txt"], L["menu_bg"], L["menu_eq"], L["focus_icon"], L["focus_plus"],
-                  L["focus_lbl"], L["strip"], L["f_plus_c"], L["f_plus"], L["f_pos"], L["f_minus_c"], L["f_minus"],
+        items = ([L["ed_bg"], L["eq_c"], L["eq"], L["dk_c"], L["dk"], L["focus_hit"]] + L["focus_corners"] +
+                 L["focus_cross"] + [L["focus_lbl"], L["strip"], L["f_plus_c"], L["f_plus"], L["f_pos"], L["f_minus_c"], L["f_minus"],
                   L["f_af_c"], L["f_af"], L["af_note"], L["tw_bg"], L["t_c"], L["t"], L["w_c"], L["w"],
                   L["joy_ring"]] + L["joy_diag"] + L["joy_arrows"] + [L["joy_knob"]])
         for i in items:
@@ -184,18 +192,15 @@ class LiveControlsUI:
     def _toggle_focus(self):
         L = self._lc
         L["focus_open"] = not L["focus_open"]
-        L["menu_open"] = False
         self._update_live_controls()
 
-    def _toggle_menu(self):
-        L = self._lc
-        L["menu_open"] = not L["menu_open"]
-        self._update_live_controls()
+    def _press_eq(self):
+        if self.control and self.in_control(self.current_ip):
+            self.open_eq_wizard()
 
-    def _menu_eq(self):
-        self._lc["menu_open"] = False
-        self._update_live_controls()
-        self.open_eq_wizard()
+    def _press_dk(self):
+        if self.control and self.in_control(self.current_ip):
+            self.open_darks()
 
     def _live_af(self):
         """AF: star autofocus in astro mode (point at stars), ordinary autofocus otherwise."""

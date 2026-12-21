@@ -225,6 +225,11 @@ C = {
     "set_ircut": (1, 10031),
     "eq_start": (3, 11018), "eq_stop": (3, 11019),
     "start_mosaic": (3, 11031),
+    # dark frames: the newer "calibration frame" commands (DWARFLAB app 3.4+) ...
+    "cali_list": (3, 11043), "cali_del": (3, 11044), "cali_start": (3, 11045), "cali_stop": (3, 11046),
+    # ... and the older per-camera dark commands, used when the telescope doesn't know the newer ones
+    "dark_start": (3, 11021), "dark_stop": (3, 11022), "dark_list": (3, 11023), "dark_del": (3, 11024),
+    "wdark_start": (3, 11025), "wdark_stop": (3, 11026), "wdark_list": (3, 11027), "wdark_del": (3, 11028),
     "photo_tele": (1, 10002), "photo_wide": (2, 12022),
     "timelapse_start_tele": (1, 10033), "timelapse_stop_tele": (1, 10034),
     "timelapse_start_wide": (2, 12025), "timelapse_stop_wide": (2, 12026),
@@ -240,7 +245,11 @@ STEP_TEXT = {"set_time": "setting the clock", "set_tz": "setting the time zone",
              "sched_sync": "sending the schedule", "sched_delete": "deleting the schedule",
              "astro_af": "autofocusing", "normal_af": "autofocusing", "go_live": "finishing the last shoot",
              "eq_start": "checking the EQ alignment", "eq_stop": "stopping the EQ check",
-             "start_mosaic": "starting the mosaic"}
+             "start_mosaic": "starting the mosaic",
+             "cali_list": "reading the dark frames", "dark_list": "reading the dark frames",
+             "wdark_list": "reading the dark frames", "cali_start": "starting dark frames",
+             "dark_start": "starting dark frames", "wdark_start": "starting dark frames",
+             "cali_del": "deleting dark frames", "dark_del": "deleting dark frames", "wdark_del": "deleting dark frames"}
 
 SILENT_TEXT = ("The telescope accepted the connection but isn't answering anything (the live picture can still "
                "work while this happens).\n\n"
@@ -371,6 +380,8 @@ class ControlSession:
         self._tracking_notice_at = 0.0
         self._last_rx = 0.0               # when the telescope last sent anything
         self._notice_at = {}              # notice cmd -> when it last arrived
+        self._dark_api = None             # "new" (calibration-frame commands) or "old" (dark commands)
+        self._dark_stop = False
         self._capture_state_at = {}       # 15208 state -> when it last arrived
         self._needs_finish = False        # a shoot ended and hasn't been "finished" (GO_LIVE) yet
         self._finish_lock = threading.Lock()
@@ -567,6 +578,22 @@ class ControlSession:
             self.state["exposing_at"] = time.time()
         elif cmd in (15278, 15279):                        # autofocus progress notices
             self._notice_at[cmd] = time.time()
+        elif cmd in (15290, 15291, 15206, 15207, 15247):   # dark frames being taken
+            dk = self.state.setdefault("dark", {})
+            if cmd in (15290, 15291) and _int(f, 3, bits=32) != 0:
+                pass                                       # a flat/bias calibration frame, not a dark
+            elif cmd in (15291, 15207):
+                dk["progress"] = _int(f, 1, bits=32)
+                if cmd == 15207 and _int(f, 2, bits=32) > 0:
+                    dk["remaining"] = _int(f, 2, bits=32)
+                dk["at"] = time.time()
+            else:
+                dk["state"] = _int(f, 1, bits=32)
+                dk["state_at"] = time.time()
+                if dk["state"] == 1:
+                    dk["seen_running"] = True
+            self.log.write(f"   dark frames: {dict((k, v_[0]) for k, v_ in f.items() if isinstance(v_[0], int))}")
+            changed = "status"
         elif cmd == 15257:                                 # focus position (shown on the live view)
             self.state["focus_pos"] = _int(f, 1, bits=32)
             changed = "status"
@@ -1009,6 +1036,147 @@ class ControlSession:
 
     def focus_stop(self):
         self.send_nowait("focus_cont_stop")
+
+    # ---------------------------------------------------------------- dark frames
+
+    def dark_resolutions(self, camera="tele"):
+        """(name, code) choices; code is the calibration-frame resolution (0 = 4K, 1 = 1080p)."""
+        if self.model == "mini":
+            return [("1080p", 1)]
+        return [("4K", 0), ("1080p", 1)]
+
+    def dark_frames(self, camera="tele"):
+        """The dark-frame sets saved on the telescope for one camera, as a list of dicts:
+        exp (text), gain, res (text), temp (C or None), and what's needed to delete it."""
+        cam = 0 if camera == "tele" else 1
+        if self._dark_api != "old":
+            try:
+                code, reply = self.request("cali_list", f_int(1, cam), timeout=8)
+                if code == 0:
+                    self._dark_api = "new"
+                    return self._parse_cali_list(reply, cam)
+                self.log.write(f"   calibration-frame list answered {code}: trying the older dark commands")
+            except ControlError:
+                if self._dark_api == "new" or not self.alive:
+                    raise
+                self.log.write("   no answer to the calibration-frame list: trying the older dark commands")
+        reply = self.ok("dark_list" if cam == 0 else "wdark_list", timeout=15, what="Reading the dark frames")
+        self._dark_api = "old"
+        return self._parse_old_dark_list(reply)
+
+    @staticmethod
+    def _exp_text(name):
+        name = (name or "").strip()
+        try:
+            v = float(name.rstrip("s"))
+            return (f"{v:g}s") if v >= 1 else name
+        except ValueError:
+            return name or "?"
+
+    def _parse_cali_list(self, reply, cam):
+        res_names = {0: "4K", 1: "1080p", 2: "720p"}
+        out = []
+        for raw in _parse(reply).get(2, []):
+            if not isinstance(raw, bytes):
+                continue
+            g = _parse(raw)
+            if _int(g, 6, bits=32) != 0:          # only darks (not flats / bias)
+                continue
+            if 4 in g and _int(g, 4, bits=32) != cam:
+                continue
+            temp = _int(g, 9, bits=32) if 9 in g else None
+            out.append({"exp": self._exp_text(_str(g, 1)), "gain": _int(g, 2, bits=32),
+                        "res": res_names.get(_int(g, 3, bits=32), "?"), "temp": temp,
+                        "progress": _int(g, 5, bits=32), "ids": [_int(g, 8, bits=32)] if 8 in g else [],
+                        "api": "new"})
+        return out
+
+    def _parse_old_dark_list(self, reply):
+        out = []
+        for raw in _parse(reply).get(2, []):
+            if not isinstance(raw, bytes):
+                continue
+            g = _parse(raw)
+            temp = _int(g, 7, bits=32) if 7 in g else None
+            gain = _str(g, 5)
+            out.append({"exp": self._exp_text(_str(g, 4)), "gain": int(gain) if gain.isdigit() else gain,
+                        "res": _str(g, 6) or ("4K" if _int(g, 3) == 0 else "2K"), "temp": temp,
+                        "key": (_int(g, 1), _int(g, 2), _int(g, 3)), "api": "old"})
+        return out
+
+    def capture_darks(self, camera, exposure_name, gain, res_code, count, on_progress=None):
+        """Take `count` dark frames with these settings; returns when the telescope has finished.
+        The lens has to be dark: the mini closes its own dark filter, the others need covering."""
+        cam = 0 if camera == "tele" else 1
+        idx = dict(exposures_for(self.model)).get(str(exposure_name))
+        if idx is None:
+            raise ControlError(f"Unknown exposure {exposure_name} s.")
+        if self._dark_api is None:
+            try:
+                self.dark_frames(camera)
+            except ControlError:
+                pass
+        self._dark_stop = False
+        self.state["dark"] = {"started": time.time(), "count": int(count), "exp": float(exposure_name),
+                              "camera": camera}
+        if self._dark_api == "new":
+            payload = (f_int(1, idx) + f_int(2, int(gain)) + f_int(3, int(res_code)) + f_int(4, int(count)) +
+                       f_int(5, cam) + f_int(6, 0) + (f_int(7, 3) if self.model == "mini" else b"") + f_int(8, 0))
+            self.ok("cali_start", payload, timeout=20, what="Starting the dark frames")
+        else:
+            payload = (f_int(1, idx) + f_int(2, gain_index(gain)) + f_int(3, 0 if int(res_code) == 0 else 1) +
+                       f_int(4, int(count)))
+            self.ok("dark_start" if cam == 0 else "wdark_start", payload, timeout=20,
+                    what="Starting the dark frames")
+        dk = self.state["dark"]
+        dk["running"] = True
+        est = int(count) * (float(exposure_name) + 3) + 20
+        limit = time.time() + est * 1.6 + 180
+        try:
+            while self.alive and time.time() < limit:
+                time.sleep(0.5)
+                if self._dark_stop:
+                    raise ControlError("Dark frames stopped.")
+                st, prog = dk.get("state"), dk.get("progress")
+                if dk.get("seen_running") and st in (0, 3):
+                    break                                 # running -> stopped
+                if st == 3 and time.time() - dk["started"] > 5:
+                    break
+                if prog is not None and prog >= 100 and not dk.get("seen_running"):
+                    break
+                if on_progress:
+                    elapsed = time.time() - dk["started"]
+                    on_progress(prog, max(0, est - elapsed) if dk.get("remaining") is None else dk["remaining"])
+            else:
+                if not self.alive:
+                    raise ControlError("Lost the connection to the telescope.")
+                raise ControlError("The telescope didn't say the dark frames were finished.")
+        finally:
+            dk["running"] = False
+        return True
+
+    def stop_darks(self, camera="tele"):
+        self._dark_stop = True
+        cam = 0 if camera == "tele" else 1
+        if self._dark_api == "new":
+            self.send_nowait("cali_stop", f_int(1, cam))
+        else:
+            self.send_nowait("dark_stop" if cam == 0 else "wdark_stop")
+
+    def delete_darks(self, camera, sets):
+        """Delete dark-frame sets (dicts from dark_frames)."""
+        cam = 0 if camera == "tele" else 1
+        new = [i for d in sets if d.get("api") == "new" for i in d.get("ids", [])]
+        old = [d for d in sets if d.get("api") == "old"]
+        if new:
+            self.ok("cali_del", b"".join(f_int(1, i) or _field_varint(1, 0) for i in new), timeout=15,
+                    what="Deleting the dark frames")
+        if old:
+            body = b""
+            for d in old:
+                e, g, b_ = d["key"]
+                body += f_msg(1, f_int(1, e) + f_int(2, g) + f_int(3, b_) + f_int(4, d.get("temp") or 0))
+            self.ok("dark_del" if cam == 0 else "wdark_del", body, timeout=15, what="Deleting the dark frames")
 
     def stall_limit(self):
         """How long a running shoot may go without a new frame or exposure countdown before it's treated as over."""

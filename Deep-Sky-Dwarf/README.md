@@ -84,16 +84,18 @@ FULL CONTROL
   so the phone app is locked out while Full Control is on. Click Watch Only
   to hand control back. Close the phone app before turning it on.
   Under the mode buttons (Full Control only):
-   Calibrate   - align the telescope with the sky (once per setup)
-   Auto Focus  - focus on stars automatically (point at a star field)
-   EQ Mode     - polar alignment for EQ mode, after focusing. Tilt the
-                 DWARF to your latitude on a tripod head or wedge, face it
-                 north (south below the equator), then Measure Alignment:
-                 the telescope recognises stars and shows how far off it
-                 is, left/right (azimuth) and up/down (altitude). Adjust
-                 and measure again until both are under 1 degree (green).
-   Focus - / + - tap for a small step, hold to keep moving
-                 (- = nearer, + = farther / infinity)
+   Calibrate   - align the telescope with the sky (once per setup);
+                 click it again while it runs to stop
+  On the live picture (Full Control), laid out like the DWARFLAB app:
+   Focus (right edge) - focus strip: +, focus position, -, AF
+   T / W       - telephoto or wide-angle picture
+   Joystick (bottom-left) - drag to move; further out = faster
+   EQ (left edge) - polar alignment for EQ mode (Clockwise /
+                 Counterclockwise, Higher / Lower)
+   DK (under EQ) - dark frames: see what's saved on the telescope (Tele /
+                 Wide), Add Dark to take new ones by hand, Select to delete.
+                 Cover the lens on the DWARF 3 and Draco; the mini closes
+                 its own dark filter.
   Under the live picture:
    LOCKED ON (pulsing red) + target name - the telescope is tracking it
    SHOOTING (pulsing red) + target, frame # of #, # stacked - capturing

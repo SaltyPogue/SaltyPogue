@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.33
+DEEP SKY DWARF  2.34
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -169,8 +169,8 @@ FULL CONTROL
    T / W (under Focus) - telephoto or wide-angle picture (any mode).
    Joystick (bottom-left) - drag the knob to move the telescope; the
                  further out, the faster. Let go to stop.
-   ... (left edge) - menu with EQ Mode:
-   EQ Mode     - polar alignment for EQ mode, after focusing. Tilt the
+   EQ / DK (left edge, halfway down):
+   EQ          - polar alignment for EQ mode, after focusing. Tilt the
                  DWARF to your latitude on a tripod head or wedge, face it
                  north (south below the equator), then Measure Alignment:
                  the telescope recognises stars and shows how far off it
@@ -180,6 +180,15 @@ FULL CONTROL
                  (green). If following the directions makes the numbers
                  grow, tick "Directions backwards?" - it's remembered for
                  that telescope model.
+   DK          - dark frames, like the DWARFLAB Dark Frame screen. Tele /
+                 Wide tabs list the dark sets saved on the telescope
+                 (exposure / gain / resolution and the temperature they were
+                 taken at). Add Dark takes new ones by hand: pick exposure,
+                 gain, resolution and how many, then Start (Stop ends early).
+                 Match the settings of the shoots you'll use them for.
+                 The DWARF mini closes its own dark filter; on the DWARF 3
+                 and Draco cover the lens first. Select, tick sets, then
+                 Delete (click twice) removes them from the telescope.
   Under the live picture:
    LOCKED ON (pulsing red) + target name - the telescope is tracking it
    SHOOTING (pulsing red) + target, frame # of #, # stacked - capturing

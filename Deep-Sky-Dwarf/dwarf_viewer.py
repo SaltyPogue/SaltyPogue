@@ -55,11 +55,12 @@ import dwarf_status as dst
 from control_ui import ControlUI, fmt_time as fmt_clock
 from horizon_ui import HorizonUI
 from live_controls import LiveControlsUI
+from darks_ui import DarksUI
 from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.33"
+APP_VERSION = "2.34"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -783,7 +784,7 @@ class SkyAnimator:
 
 # --------------------------------------------------------------------------- the app
 
-class App(ControlUI, HorizonUI, LiveControlsUI):
+class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI):
     def __init__(self, root):
         self.root = root
         root.title(APP_NAME)
