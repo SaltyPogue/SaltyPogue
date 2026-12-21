@@ -598,7 +598,8 @@ class ControlUI:
         P["note"] = self.add_text("", 10, C_WARN, anchor="w")
         tools = tk.Frame(cv, bg=C_PANEL)
         # one row that fits the panel: the focus buttons are the same height and font as the others
-        self.btn(tools, "Calibrate", self.do_calibrate, size=9, padx=7).pack(side="left")
+        P["cal_btn_top"] = self.btn(tools, "Calibrate", self.do_calibrate, size=9, padx=7)
+        P["cal_btn_top"].pack(side="left")
         self.btn(tools, "Auto Focus", self.do_autofocus, size=9, padx=7).pack(side="left", padx=(4, 0))
         self.btn(tools, "EQ Mode", self.open_eq_wizard, size=9, padx=7).pack(side="left", padx=(4, 6))
         self.lbl(tools, "Focus", 9, C_DIM, True).pack(side="left", padx=(0, 3))
@@ -801,7 +802,8 @@ class ControlUI:
         self.lbl(f, "1  Calibrate (once per setup)", 11, C_TEXT, True).pack(pady=(10, 2), **pad)
         row = tk.Frame(f, bg=C_PANEL)
         row.pack(fill="x", **pad)
-        self.btn(row, "Calibrate", self.do_calibrate, size=10).pack(side="left")
+        P["cal_btn"] = self.btn(row, "Calibrate", self.do_calibrate, size=10)
+        P["cal_btn"].pack(side="left")
         P["cal_status"] = self.lbl(row, "Level the scope, clear sky, then click (also at the top).", 9, C_DIM,
                                    wraplength=190,
                                    justify="left")
@@ -977,15 +979,47 @@ class ControlUI:
         if last:
             show(last["azi"], last["alt"])
 
+    def _cal_buttons(self, running):
+        """While calibrating, both Calibrate buttons become red Stop buttons."""
+        P = self._panel
+        for key, label in (("cal_btn_top", "Calibrate"), ("cal_btn", "Calibrate")):
+            b = P.get(key)
+            if not b:
+                continue
+            try:
+                if running:
+                    b._c = ("#c0392b", "#e04a3a")
+                    b.configure(text="Stop Cal." if key == "cal_btn_top" else "Stop Calibrating",
+                                bg=b._c[0], activebackground=b._c[1], fg="#ffffff", activeforeground="#ffffff",
+                                command=self.do_stop_calibrate)
+                else:
+                    b._c = (C_BTN, C_BTN_HOVER)
+                    b.configure(text=label, bg=C_BTN, activebackground=C_BTN_HOVER, fg=C_TEXT,
+                                activeforeground=C_TEXT, command=self.do_calibrate)
+            except tk.TclError:
+                pass
+
+    def do_stop_calibrate(self):
+        P = self._panel
+        if not self.control:
+            return
+        P["cal_status"].configure(text="Stopping the calibration...", fg=C_WARN)
+        self.run_bg(self.control.stop_calibration, lambda res: None)
+
     def do_calibrate(self):
         P = self._panel
         if not self.in_control(P["ip"]):
             return
         P["cal_status"].configure(text="Starting calibration...", fg=C_TEXT)
         self.set_panel_note("Calibrating... the telescope will move and take test shots.")
+        self._cal_buttons(True)
 
         def done(res):
-            if isinstance(res, Exception):
+            self._cal_buttons(False)
+            if isinstance(res, Exception) and "stopped" in str(res).lower():
+                P["cal_status"].configure(text="Calibration stopped.", fg=C_WARN)
+                self.set_panel_note("Calibration stopped.")
+            elif isinstance(res, Exception):
                 P["cal_status"].configure(text=self.err_text(res), fg=C_BAD)
                 self.set_panel_note("Calibration failed: " + self.err_text(res)[:60])
             else:

@@ -235,7 +235,7 @@ CODE_FIELD = {16405: 7, 16102: 2, 16100: 3, 16108: 2, 16101: 2, 11018: 3}
 STEP_TEXT = {"set_time": "setting the clock", "set_tz": "setting the time zone", "set_location": "setting the location",
              "get_state": "reading its status", "switch_mode": "switching to astro mode",
              "enter_camera": "starting the camera", "switch_tech": "selecting deep-sky mode",
-             "preview_quality": "setting preview quality", "calibrate": "calibrating", "goto_dso": "GoTo",
+             "preview_quality": "setting preview quality", "calibrate": "calibrating", "stop_calibrate": "stopping the calibration", "goto_dso": "GoTo",
              "goto_solar": "GoTo", "start_capture": "starting the shoot", "sched_get_all": "reading schedules",
              "sched_sync": "sending the schedule", "sched_delete": "deleting the schedule",
              "astro_af": "autofocusing", "go_live": "finishing the last shoot",
@@ -885,8 +885,26 @@ class ControlSession:
 
     def calibrate(self):
         self.ensure_astro()
-        self._busy_retry(lambda: self.ok("calibrate", timeout=300, what="Calibration"))
+        self._cal_stop = False
+        self.state["calibrating"] = True
+
+        def stopped(t):
+            if self._cal_stop:
+                raise ControlError("Calibration stopped.")
+            return False
+        try:
+            self._busy_retry(lambda: self._send_wait("calibrate", done_if=stopped, timeout=300, what="Calibration"))
+        finally:
+            self.state["calibrating"] = False
         self.state["calibrated_at"] = time.time()
+
+    def stop_calibration(self):
+        """Stop a calibration in progress (the telescope stops moving and taking test shots)."""
+        self._cal_stop = True
+        try:
+            self.request("stop_calibrate", timeout=8)
+        except ControlError as e:
+            self.log.write(f"   stop calibration: {e}")
 
     def _locked(self, name):
         # a successful GoTo leaves the telescope tracking the target (it also reports this itself)

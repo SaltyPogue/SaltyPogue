@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.31
+DEEP SKY DWARF  2.32
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -159,7 +159,8 @@ FULL CONTROL
   so the phone app is locked out while Full Control is on. Click Watch Only
   to hand control back. Close the phone app before turning it on.
   Under the mode buttons (Full Control only):
-   Calibrate   - align the telescope with the sky (once per setup)
+   Calibrate   - align the telescope with the sky (once per setup). While it
+                 runs the button turns red: click it to stop the calibration.
    Auto Focus  - focus on stars automatically (point at a star field)
    EQ Mode     - polar alignment for EQ mode, after focusing. Tilt the
                  DWARF to your latitude on a tripod head or wedge, face it
