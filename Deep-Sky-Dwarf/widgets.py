@@ -12,6 +12,11 @@ from PIL import Image, ImageDraw, ImageTk
 
 SS = 4
 _cache = {}
+try:
+    from theme import C_ACCENT, C_ACCENT_HOVER
+    NEBULA_COLORS = (C_ACCENT.lower(), C_ACCENT_HOVER.lower())   # buttons in these colours get the nebula fill
+except Exception:
+    NEBULA_COLORS = ()
 
 
 def _rgb(color, widget=None):
@@ -28,14 +33,24 @@ def _mix(c, other, t):
     return tuple(int(a + (b - a) * t) for a, b in zip(c, other))
 
 
-def rounded_image(w, h, fill, radius, edge=None):
-    """A rounded rectangle w x h (anti-aliased) with a faint lighter top edge for depth."""
-    key = (w, h, fill, radius, edge)
+def rounded_image(w, h, fill, radius, edge=None, nebula=None):
+    """A rounded rectangle w x h (anti-aliased) with a faint lighter top edge for depth.
+    nebula = a brightness (e.g. 1.0) to fill it with the saltypogue.com nebula colours instead of `fill`."""
+    key = (w, h, fill, radius, edge, nebula)
     if key in _cache:
         return _cache[key]
     im = Image.new("RGBA", (w * SS, h * SS), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
     r = min(radius, h / 2, w / 2) * SS
+    if nebula:
+        import sprites
+        mask = Image.new("L", im.size, 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, w * SS - 1, h * SS - 1), radius=r, fill=255)
+        im.paste(sprites.nebula(w * 2, h * 2, bright=nebula).resize(im.size, Image.BILINEAR), (0, 0), mask)
+        im = im.resize((w, h), Image.LANCZOS)
+        ph = ImageTk.PhotoImage(im)
+        _cache[key] = ph
+        return ph
     d.rounded_rectangle((0, 0, w * SS - 1, h * SS - 1), radius=r, fill=fill + (255,))
     if edge:
         # a 1 px highlight along the top, fading out at the corners
@@ -178,13 +193,16 @@ class RoundButton(tk.Button):
         if S["fit"]:
             w, h = max(w, S["fit"][0]), max(h, S["fit"][1])
         fill = _rgb(S["bg"], self)
+        neb = None
+        if str(S["bg"]).lower() in NEBULA_COLORS and not disabled:
+            neb = 1.12 if (S["hover"] or str(S["bg"]).lower() == NEBULA_COLORS[1]) else 1.0
         if disabled:
             fill = _mix(fill, _rgb(self._base, self), 0.45)
         elif S["hover"]:
             fill = _rgb(S["active"], self) if S["active"] else _mix(fill, (255, 255, 255), 0.12)
         edge = _mix(fill, (255, 255, 255), 0.35)
         try:
-            img = rounded_image(int(w), int(h), fill, S["radius"], edge)
+            img = rounded_image(int(w), int(h), fill, S["radius"], edge, nebula=neb)
             super().configure(image=img)
             self._img = img
         except Exception:

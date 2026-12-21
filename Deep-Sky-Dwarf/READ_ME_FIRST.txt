@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.37
+DEEP SKY DWARF  2.38
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -158,7 +158,7 @@ LIVE SCREEN (laid out like the DWARFLAB app)
     come straight back.
   * Short notices (Calibrated, Arrived on target, Focus set, Shoot
     finished, Dark frames done ...) slide down at the top of the picture
-    for a few seconds: green = done, yellow = stopped, red = failed.
+    for a few seconds: teal = done, yellow = stopped, red = failed.
 
 FULL CONTROL
   This PC drives the telescope. The telescope accepts only one controller,
@@ -187,7 +187,7 @@ FULL CONTROL
                  is and which way to move it, like the DWARFLAB app:
                  Clockwise / Counterclockwise and Higher / Lower. Adjust a
                  little and measure again until both are under 1 degree
-                 (green). If following the directions makes the numbers
+                 (teal). If following the directions makes the numbers
                  grow, tick "Directions backwards?" - it's remembered for
                  that telescope model.
    DK          - dark frames, like the DWARFLAB Dark Frame screen. Tele /
@@ -222,9 +222,9 @@ FULL CONTROL
              tab, and back to astro mode by itself for GoTo, Calibrate,
              Auto Focus and deep-sky shoots. Wide Angle is always auto.
              A photo flashes the picture frame and shows PHOTO TAKEN
-             (green) under the picture. A running timelapse shows
+             (teal) under the picture. A running timelapse shows
              TIMELAPSE (pulsing red) with time, shots and interval.
-             Green Start Timelapse / red Stop Timelapse: only the one
+             Nebula Start Timelapse / red Stop Timelapse: only the one
              that applies can be clicked.
 
 

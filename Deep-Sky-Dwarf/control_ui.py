@@ -130,7 +130,7 @@ class ControlUI:
         return d
 
     def dialog_chrome(self, d):
-        """The look every window shares: dark title bar, rounded corners (Windows 11), thin green line on top."""
+        """The look every window shares: dark title bar, rounded corners (Windows 11), thin violet line on top."""
         tk.Frame(d, bg=C_ACCENT, height=3).place(x=0, y=0, relwidth=1)
         style_window(d)
 

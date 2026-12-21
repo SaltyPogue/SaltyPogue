@@ -62,7 +62,7 @@ from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.37"
+APP_VERSION = "2.38"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -96,15 +96,15 @@ C_TEXT = "#ffffff"
 C_DIM = "#9a9aa2"
 C_BTN = "#2a2a2e"
 C_BTN_HOVER = "#3a3a40"
-C_ACCENT = "#07a57b"
-C_ACCENT_HOVER = "#2cc795"
+C_ACCENT = "#7c6cff"
+C_ACCENT_HOVER = "#9a8cff"
 C_ON_ACCENT = "#ffffff"
 C_CARD = "#1e1e21"
 C_CARD_HOVER = "#2c2c31"
 C_LIVE = "#ff4d4d"
 C_PANEL = "#1a1a1d"
 C_LINE = "#2e2e33"
-C_GOOD = "#2fd08a"
+C_GOOD = "#43e5c6"
 C_WARN_TXT = "#f2c14e"
 
 FONT = "Segoe UI"
@@ -601,12 +601,13 @@ class RoundButton:
         self._shown = None
         self.redraw(0)
 
-    def _img(self, fill, glow=False):
+    def _img(self, fill, glow=False, nebula=None):
         import widgets
         rgb = tuple(int(fill[i:i + 2], 16) for i in (1, 3, 5))
         if glow:
             return widgets.ring_image(self.w + 8, self.h + 8, rgb, (self.h + 8) / 2, 3)
-        return widgets.rounded_image(self.w, self.h, rgb, self.h / 2, widgets._mix(rgb, (255, 255, 255), 0.3))
+        return widgets.rounded_image(self.w, self.h, rgb, self.h / 2, widgets._mix(rgb, (255, 255, 255), 0.3),
+                                     nebula=nebula)
 
     def place(self, cx, cy):
         self.cv.coords(self.shape, cx, cy)
@@ -636,8 +637,9 @@ class RoundButton:
                 t = round((math.sin(phase) + 1) / 2 * self.PULSE_STEPS) / self.PULSE_STEPS   # 0..1, cached steps
                 key = ("a", t)
                 if key != self._shown:
-                    self.cv.itemconfigure(self.shape, image=self._img(_blend(C_ACCENT, C_ACCENT_HOVER, t)))
-                    self.cv.itemconfigure(self.glow, image=self._img(_blend("#0b3d2e", C_ACCENT_HOVER, t), True))
+                    # nebula fill that brightens and dims, with a soft violet glow round it
+                    self.cv.itemconfigure(self.shape, image=self._img(C_ACCENT, nebula=round(0.95 + 0.2 * t, 3)))
+                    self.cv.itemconfigure(self.glow, image=self._img(_blend("#241d4d", "#b6a6ff", t), True))
                 self.cv.itemconfigure(self.label, fill=C_ON_ACCENT)
             else:
                 key = ("h", self.hover)
@@ -1531,7 +1533,7 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI):
         if not entry:
             return
         d = entry["data"] or {}
-        green, yellow, red, blue, grey = "#2fd08a", "#f2c14e", "#ff5c5c", C_ACCENT, "#55555c"
+        green, yellow, red, blue, grey = "#43e5c6", "#f2c14e", "#ff5c5c", C_ACCENT, "#55555c"
 
         # battery
         b = d.get("battery")
@@ -1658,7 +1660,7 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI):
         text.tag_configure("detail", font=(FONT, 11), foreground=C_DIM, lmargin1=48, lmargin2=48)
         text.tag_configure("big", font=(FONT, 15), foreground=C_TEXT, justify="center", spacing1=40)
         text.tag_configure("rule", font=(FONT, 4), foreground=C_LINE)
-        for kind, color in (("planned", "#8fb8ff"), ("active", "#ffd166"), ("done", "#2fd08a"),
+        for kind, color in (("planned", "#8fb8ff"), ("active", "#ffd166"), ("done", "#43e5c6"),
                             ("expired", "#8a93a8"), ("failed", "#ff7070")):
             text.tag_configure(kind, font=(FONT, 12, "bold"), foreground=color)
 
@@ -2124,7 +2126,7 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI):
                     img.paste(fc["bright"].crop((0, cut, size, size)), (0, cut))
                     from PIL import ImageDraw
                     if 0 < cut < size - 1:
-                        ImageDraw.Draw(img).line((0, cut, size, cut), fill=(44, 199, 149), width=1)
+                        ImageDraw.Draw(img).line((0, cut, size, cut), fill=(182, 166, 255), width=1)
                 rgba = img.convert("RGBA")
                 rgba.putalpha(fc["mask"])
                 fc["photo"] = ImageTk.PhotoImage(rgba)
@@ -2170,7 +2172,7 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI):
         entry = self.sensor_cache.get(self.current_ip) or {}
         d = entry.get("data") or {}
         st = self._telescope_state()
-        green, yellow, red = "#2fd08a", "#f2c14e", "#ff5c5c"
+        green, yellow, red = "#43e5c6", "#f2c14e", "#ff5c5c"
         # left: settings of the shoot (known when this app started it)
         shoot = st.get("shoot") if self.in_control(self.current_ip) and st.get("capturing") else None
         if shoot:

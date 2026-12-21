@@ -16,8 +16,9 @@ PANEL = (27, 27, 31, 215)                # rounded strips, slightly see-through
 BTN = (8, 8, 10, 235)                    # button face
 WHITE = (255, 255, 255, 255)
 DIM = (170, 172, 180, 255)
-ACCENT = (7, 165, 123, 255)
-ACCENT_HI = (44, 199, 149, 255)
+ACCENT = (124, 108, 255, 255)          # nebula violet (saltypogue.com)
+ACCENT_HI = (182, 166, 255, 255)       # soft violet glow
+TEAL = (67, 229, 198, 255)
 
 _FONT_FILES = [
     os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", n)
@@ -44,6 +45,29 @@ def font(px):
                 f = ImageFont.load_default()
         _fonts[px] = f
     return _fonts[px]
+
+
+def _hex(h):
+    return [int(h[i:i + 2], 16) for i in (1, 3, 5)]
+
+
+def nebula(w, h, bright=1.0, shade=0.86):
+    """The nebula fill from saltypogue.com's About Me button: a violet -> teal -> pink sweep with soft
+    pink (top-left), teal (top-right) and violet (bottom) glows. Returns an RGBA image w x h."""
+    import numpy as np
+    v, u = np.mgrid[0:h, 0:w].astype(np.float32)
+    u, v = (u + 0.5) / w, (v + 0.5) / h
+    t = np.clip((u * 0.8 + v * 0.2) * 0.9 + 0.05, 0, 1)[..., None]
+    c0, c1, c2 = (np.array(_hex(x), np.float32) for x in ("#8f7af2", "#43e5c6", "#ff6fae"))
+    img = np.where(t < 0.5, c0 + (c1 - c0) * (t / 0.5), c1 + (c2 - c1) * ((t - 0.5) / 0.5))
+    for x, y, sx, sy, stop, col in ((0.5, 1.0, 1.6, 1.8, 0.55, "#7c6cff"), (0.88, 0.10, 1.4, 1.6, 0.42, "#43e5c6"),
+                                    (0.12, 0.15, 1.4, 1.6, 0.42, "#ff6fae")):
+        dd = np.sqrt(((u - x) / sx) ** 2 + ((v - y) / sy) ** 2)
+        a = (np.clip(1 - dd / stop, 0, 1)[..., None] ** 0.9) * 0.85
+        img = img * (1 - a) + np.array(_hex(col), np.float32) * a
+    img = np.clip(img * shade * bright, 0, 255).astype(np.uint8)
+    out = Image.fromarray(img, "RGB").convert("RGBA")
+    return out
 
 
 def _canvas(w, h):
@@ -75,16 +99,23 @@ def _plus(d, cx, cy, r, width, fill, vertical=True):
 
 
 def round_button(r, label=None, active=False, glyph=None, filled=False):
-    """One round button: dark face, light grey ring (green when active), letters or a + / - glyph."""
+    """One round button: dark face, light grey ring (violet when active), letters or a + / - glyph;
+    filled = the nebula colours (like the AF button)."""
     pad = 6
     size = 2 * (r + pad)
     im, d = _canvas(size, size)
     c, R = size * SS / 2, r * SS
     ring = ACCENT if (active or filled) else GREY_RING
     face = ACCENT if filled else BTN
-    d.ellipse((c - R, c - R, c + R, c + R), fill=face)
+    if filled:
+        m = Image.new("L", im.size, 0)
+        ImageDraw.Draw(m).ellipse((c - R, c - R, c + R, c + R), fill=255)
+        im.paste(nebula(im.width, im.height), (0, 0), m)
+    else:
+        d.ellipse((c - R, c - R, c + R, c + R), fill=face)
     w = 1.6 * SS
-    d.ellipse((c - R + w / 2, c - R + w / 2, c + R - w / 2, c + R - w / 2), outline=ring, width=int(round(w)))
+    if not filled:
+        d.ellipse((c - R + w / 2, c - R + w / 2, c + R - w / 2, c + R - w / 2), outline=ring, width=int(round(w)))
     col = WHITE if filled else (ACCENT_HI if active else WHITE)
     if glyph in ("+", "-"):
         _plus(d, c, c, R * 0.42, 2.2 * SS, col, vertical=glyph == "+")
@@ -241,7 +272,7 @@ def info_strip(w, h=30):
 
 def toast(text, kind="info", px=14):
     """A rounded notice: coloured dot + text, sized to the text."""
-    col = {"info": ACCENT_HI, "good": (47, 208, 138, 255), "warn": (242, 193, 78, 255),
+    col = {"info": ACCENT_HI, "good": TEAL, "warn": (242, 193, 78, 255),
            "bad": (255, 107, 107, 255)}.get(kind, ACCENT_HI)
     f = font(px * SS)
     tw = f.getbbox(text)[2]
