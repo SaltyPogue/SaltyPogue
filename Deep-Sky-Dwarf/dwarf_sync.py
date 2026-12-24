@@ -2,7 +2,8 @@
 Download everything stored on a telescope to the Desktop, one folder per telescope, sorted into:
     Desktop\\Dwarf 3 Newest Images\\
         Darks\\         CALI_FRAME, DWARF_DARK
-        DSO\\           the captures (DWARF_RAW_...)
+        DSO\\           the deep-sky captures (DWARF_RAW_...)
+        Sun\\  Moon\\  Planets\\   captures of those
         Restacked\\     Solving Failed\\   Star Trails\\
         Photos\\        Burst\\   Panoramas\\   Videos\\   Focus\\   Other\\
 
@@ -39,6 +40,36 @@ TOP_MAP = {"normal_photos": "Photos", "burst": "Burst", "panoramas": "Panoramas"
            "star_focus": "Focus"}
 
 
+PLANETS = ("mercury", "venus", "mars", "jupiter", "saturn", "uranus", "neptune", "pluto")
+
+
+def solar_folder(capture):
+    """'DWARF_RAW_TELE_Moon_EXP_0.005_...' -> 'Moon'; Sun -> 'Sun'; Jupiter, Saturn ... -> 'Planets'; else None."""
+    import re
+    m = re.match(r"DWARF_RAW_(?:TELE|WIDE)_(.+?)_EXP_", capture, re.I)
+    words = [w.lower() for w in re.split(r"[\s_\-]+", m.group(1) if m else capture) if w]
+    # only when the whole target is the Sun / Moon / a planet (not "Sunflower Galaxy" or "Mars Nebula")
+    extra = {"the", "full", "new", "half", "crescent", "gibbous", "eclipse", "partial", "total", "and"}
+    if not m or not words or any(w not in extra | {"sun", "solar", "moon", "lunar"} | set(PLANETS) for w in words):
+        return None
+    if "sun" in words or "solar" in words:
+        return "Sun"
+    if "moon" in words or "lunar" in words:
+        return "Moon"
+    if any(w in PLANETS for w in words):
+        return "Planets"
+    return None
+
+
+def _old_paths(rel, new):
+    """Where an earlier version put this file: the telescope's own layout (2.39), or DSO (2.40 / 2.41)."""
+    out = [rel]
+    parts = rel.split("/")
+    if len(parts) > 2 and parts[0].lower() == "astronomy" and parts[1].upper().startswith("DWARF_RAW"):
+        out.append("/".join(["DSO"] + parts[1:]))
+    return [o for o in out if o != new]
+
+
 def pc_path(rel):
     """Telescope path (posix, from the storage root) -> path inside the telescope's Desktop folder."""
     parts = rel.split("/")
@@ -48,7 +79,7 @@ def pc_path(rel):
         if sub.lower() in ASTRO_MAP:
             return "/".join([ASTRO_MAP[sub.lower()]] + parts[2:])
         if sub.upper().startswith("DWARF_RAW"):
-            return "/".join(["DSO"] + parts[1:])
+            return "/".join([solar_folder(sub) or "DSO"] + parts[1:])
         return "/".join(["Other", "Astronomy"] + parts[1:])
     if top == "astronomy":
         return "/".join(["Other", "Astronomy"] + parts[1:])
@@ -335,15 +366,19 @@ def sync(source, dest, on_progress=None, stop=lambda: False):
     for rel, size, mt in source.walk(stop):
         rep["files"] += 1
         rep["bytes"] += size
-        tgt = dest / pc_path(rel)
-        old = dest / rel                    # copied before, in the telescope's own layout (version 2.39)
-        if old != tgt and not tgt.exists() and old.is_file():
-            try:
-                tgt.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(old, tgt)
-                rep["moved"] = rep.get("moved", 0) + 1
-            except OSError:
-                pass
+        new = pc_path(rel)
+        tgt = dest / new
+        if not tgt.exists():                # copied before by an earlier version, somewhere else: move it
+            for o in _old_paths(rel, new):
+                old = dest / o
+                if old.is_file():
+                    try:
+                        tgt.parent.mkdir(parents=True, exist_ok=True)
+                        os.replace(old, tgt)
+                        rep["moved"] = rep.get("moved", 0) + 1
+                    except OSError:
+                        pass
+                    break
         try:
             st = tgt.stat()
             same = st.st_size == size and (mt is None or mt <= st.st_mtime + 120)
@@ -394,6 +429,7 @@ def sync(source, dest, on_progress=None, stop=lambda: False):
         say()
     if rep.get("moved"):
         _prune_empty(dest / "Astronomy")
+        _prune_empty(dest / "DSO", keep_top=True)
         for name in ("Normal_Photos", "Burst", "Panoramas", "Videos", "star_focus"):
             _prune_empty(dest / name)
     rep["phase"] = "done"
@@ -402,11 +438,13 @@ def sync(source, dest, on_progress=None, stop=lambda: False):
     return rep
 
 
-def _prune_empty(folder):
+def _prune_empty(folder, keep_top=False):
     """Remove empty folders left from the old layout (never a folder with anything in it)."""
     if not folder.is_dir():
         return
     for dirpath, dirnames, filenames in os.walk(folder, topdown=False):
+        if keep_top and os.path.samefile(dirpath, folder):
+            continue
         try:
             if not os.listdir(dirpath):
                 os.rmdir(dirpath)

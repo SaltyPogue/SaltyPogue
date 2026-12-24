@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.41
+DEEP SKY DWARF  2.42
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -278,8 +278,10 @@ DOWNLOAD ALL
      Desktop\Dwarf 3 Newest Images      Desktop\Dwarf mini Newest Images
   Inside, everything is sorted into:
      Darks          CALI_FRAME and DWARF_DARK
-     DSO            the captures (the DWARF_RAW_... folders, raw subs and
-                    stacked results)
+     DSO            the deep-sky captures (the DWARF_RAW_... folders, raw
+                    subs and stacked results)
+     Sun  Moon  Planets   captures of those (a capture goes here when its
+                    target is the Sun, the Moon or a planet)
      Restacked      Solving Failed      Star Trails
      Photos (Normal_Photos)   Burst   Panoramas   Videos   Focus (star_focus)
      Other          anything else the telescope stores
