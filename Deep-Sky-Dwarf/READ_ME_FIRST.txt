@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.38
+DEEP SKY DWARF  2.39
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -268,6 +268,23 @@ Browse the astro sessions saved on the telescope, view the stacked
 image, and Save to PC (Pictures\Deep Sky Dwarf\<target>). Works in both
 modes.
 
+
+DOWNLOAD ALL
+  One click (top of the live view, or in the Gallery) copies everything
+  stored on the telescope to your Desktop, one folder per telescope:
+     Desktop\Dwarf 3 Newest Images      Desktop\Dwarf mini Newest Images
+  Inside it's laid out like the telescope: Astronomy (raw subs,
+  DWARF_DARK and CALI_FRAME darks, RESTACKED, Solving_Failed, STARTRAILS),
+  Normal_Photos, Burst, Panoramas, Videos, star_focus.
+  * Only new or changed files are copied, so click it again after a night
+    out and it picks up just the new pictures and any new or re-taken darks.
+  * Nothing is ever deleted - not on the telescope, not on your PC.
+  * With the telescope plugged in by USB (it shows up as a drive such as
+    "Dwarflab 3") it copies from the cable - much faster. Otherwise it uses
+    Wi-Fi (the telescope's built-in file server, guest access).
+  * The first run can be big (all your raw subs). Stop stops cleanly; the
+    next click carries on where it left off. Closing the window doesn't stop
+    it - a notice pops up when it's done.
 
 TROUBLESHOOTING
 ---------------
