@@ -1,6 +1,10 @@
 """
-Download everything stored on a telescope to the Desktop, one folder per telescope:
-    Desktop\\Dwarf 3 Newest Images\\Astronomy\\DWARF_DARK\\..., RESTACKED, Normal_Photos, Videos ...
+Download everything stored on a telescope to the Desktop, one folder per telescope, sorted into:
+    Desktop\\Dwarf 3 Newest Images\\
+        Darks\\         CALI_FRAME, DWARF_DARK
+        DSO\\           the captures (DWARF_RAW_...)
+        Restacked\\     Solving Failed\\   Star Trails\\
+        Photos\\        Burst\\   Panoramas\\   Videos\\   Focus\\   Other\\
 
 Only files that are new or have changed are copied, so pressing it again later just picks up the new
 pictures (and new or re-taken darks). Nothing is ever deleted - not on the telescope, not on the PC.
@@ -20,12 +24,37 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-SKIP_NAMES = {".log", "System Volume Information", "$RECYCLE.BIN", "lost+found"}
+SKIP_NAMES = {"desktop.ini", "folder.ico", ".log", "System Volume Information", "$RECYCLE.BIN", "lost+found"}
 CHUNK = 256 * 1024
 
 
 class SyncStopped(Exception):
     pass
+
+
+# where things go on the PC (telescope folder -> folder under "<Telescope> Newest Images")
+ASTRO_MAP = {"cali_frame": "Darks/CALI_FRAME", "dwarf_dark": "Darks/DWARF_DARK", "restacked": "Restacked",
+             "solving_failed": "Solving Failed", "startrails": "Star Trails"}
+TOP_MAP = {"normal_photos": "Photos", "burst": "Burst", "panoramas": "Panoramas", "videos": "Videos",
+           "star_focus": "Focus"}
+
+
+def pc_path(rel):
+    """Telescope path (posix, from the storage root) -> path inside the telescope's Desktop folder."""
+    parts = rel.split("/")
+    top = parts[0].lower()
+    if top == "astronomy" and len(parts) > 2:
+        sub = parts[1]
+        if sub.lower() in ASTRO_MAP:
+            return "/".join([ASTRO_MAP[sub.lower()]] + parts[2:])
+        if sub.upper().startswith("DWARF_RAW"):
+            return "/".join(["DSO"] + parts[1:])
+        return "/".join(["Other", "Astronomy"] + parts[1:])
+    if top == "astronomy":
+        return "/".join(["Other", "Astronomy"] + parts[1:])
+    if top in TOP_MAP and len(parts) > 1:
+        return "/".join([TOP_MAP[top]] + parts[1:])
+    return "/".join(["Other"] + parts)
 
 
 def folder_name(camera_name):
@@ -306,7 +335,15 @@ def sync(source, dest, on_progress=None, stop=lambda: False):
     for rel, size, mt in source.walk(stop):
         rep["files"] += 1
         rep["bytes"] += size
-        tgt = dest / rel
+        tgt = dest / pc_path(rel)
+        old = dest / rel                    # copied before, in the telescope's own layout (version 2.39)
+        if old != tgt and not tgt.exists() and old.is_file():
+            try:
+                tgt.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(old, tgt)
+                rep["moved"] = rep.get("moved", 0) + 1
+            except OSError:
+                pass
         try:
             st = tgt.stat()
             same = st.st_size == size and (mt is None or mt <= st.st_mtime + 120)
@@ -336,7 +373,7 @@ def sync(source, dest, on_progress=None, stop=lambda: False):
         if stop():
             raise SyncStopped()
         rep["current"] = rel
-        tgt = dest / rel
+        tgt = dest / pc_path(rel)
         tgt.parent.mkdir(parents=True, exist_ok=True)
         part = tgt.with_name(tgt.name + ".part")
         before = rep["done_bytes"]
@@ -355,10 +392,26 @@ def sync(source, dest, on_progress=None, stop=lambda: False):
             rep["done_bytes"] = before + size
             rep["failed"].append((rel, str(e)))
         say()
+    if rep.get("moved"):
+        _prune_empty(dest / "Astronomy")
+        for name in ("Normal_Photos", "Burst", "Panoramas", "Videos", "star_focus"):
+            _prune_empty(dest / name)
     rep["phase"] = "done"
     rep["seconds"] = time.time() - rep["started"]
     say()
     return rep
+
+
+def _prune_empty(folder):
+    """Remove empty folders left from the old layout (never a folder with anything in it)."""
+    if not folder.is_dir():
+        return
+    for dirpath, dirnames, filenames in os.walk(folder, topdown=False):
+        try:
+            if not os.listdir(dirpath):
+                os.rmdir(dirpath)
+        except OSError:
+            pass
 
 
 def _rm(p):
@@ -382,3 +435,47 @@ def human(n):
         if n < 1024 or unit == "GB":
             return f"{n:.0f} {unit}" if unit in ("B", "KB") else f"{n:.1f} {unit}"
         n /= 1024
+
+
+# ---------------------------------------------------------------- folder icon (Windows)
+
+FOLDER_ICONS = {"dwarf3": "folder_dwarf3.ico", "mini": "folder_mini.ico", "draco": "folder_draco.ico"}
+
+
+def _camera_pictures_dirs():
+    d = [os.path.dirname(os.path.abspath(sys.executable)) if getattr(sys, "frozen", False) else None,
+         os.path.dirname(os.path.abspath(__file__)), getattr(sys, "_MEIPASS", None)]
+    return [os.path.join(x, "camera_pictures") for x in d if x]
+
+
+def set_folder_icon(folder, model):
+    """Give the Desktop folder the telescope's picture as its icon (desktop.ini + a hidden folder.ico)."""
+    if not sys.platform.startswith("win"):
+        return False
+    name = FOLDER_ICONS.get(model, FOLDER_ICONS["dwarf3"])
+    src = next((os.path.join(d, name) for d in _camera_pictures_dirs() if os.path.exists(os.path.join(d, name))),
+               None)
+    if not src:
+        return False
+    try:
+        import ctypes
+        import shutil
+        k32 = ctypes.windll.kernel32
+        folder = str(folder)
+        ico = os.path.join(folder, "folder.ico")
+        ini = os.path.join(folder, "desktop.ini")
+        for p in (ico, ini):                         # make them writable again before replacing
+            if os.path.exists(p):
+                k32.SetFileAttributesW(p, 0x80)
+        shutil.copyfile(src, ico)
+        with open(ini, "w", encoding="utf-8") as f:
+            f.write("[.ShellClassInfo]\r\nIconResource=folder.ico,0\r\n[ViewState]\r\nMode=\r\nVid=\r\n"
+                    "FolderType=Pictures\r\n")
+        k32.SetFileAttributesW(ico, 0x2 | 0x4)                     # hidden + system
+        k32.SetFileAttributesW(ini, 0x2 | 0x4)
+        attrs = k32.GetFileAttributesW(folder)
+        k32.SetFileAttributesW(folder, (attrs if attrs != 0xFFFFFFFF else 0x10) | 0x1)   # read-only flag: read desktop.ini
+        ctypes.windll.shell32.SHChangeNotify(0x00002000, 0x0005, ctypes.c_wchar_p(folder), None)  # refresh icon
+        return True
+    except Exception:
+        return False

@@ -63,7 +63,7 @@ from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.39"
+APP_VERSION = "2.41"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -2350,6 +2350,12 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI, DownloadUI):
             b.set_active(self.fullscreen)
 
     def quit(self):
+        if self.settings.get("close_stellarium", True) and os.name == "nt":
+            try:
+                if da.stellarium_process_running():
+                    da.close_stellarium(log=lambda m: dc_log().write(m))
+            except Exception:
+                pass
         self.stop_stream()
         if self.control:
             try:

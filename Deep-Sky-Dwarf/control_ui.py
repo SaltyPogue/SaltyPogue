@@ -218,6 +218,10 @@ class ControlUI:
         tk.Checkbutton(st_box, text="Open Stellarium (minimized) when Deep Sky Dwarf starts", variable=st_var,
                        bg=C_PANEL, fg=C_TEXT, selectcolor=C_FIELD, activebackground=C_PANEL, activeforeground=C_TEXT,
                        font=(FONT, 10)).pack(anchor="w")
+        cl_var = tk.BooleanVar(value=self.settings.get("close_stellarium", True))
+        tk.Checkbutton(st_box, text="Close Stellarium when Deep Sky Dwarf closes", variable=cl_var,
+                       bg=C_PANEL, fg=C_TEXT, selectcolor=C_FIELD, activebackground=C_PANEL, activeforeground=C_TEXT,
+                       font=(FONT, 10)).pack(anchor="w")
         st_path = {"v": self.settings.get("stellarium_path") or ""}
         prow = tk.Frame(st_box, bg=C_PANEL)
         prow.pack(anchor="w", pady=(2, 0))
@@ -263,6 +267,7 @@ class ControlUI:
             self.settings["location"] = {"lat": lat, "lon": lon, "place": fields["place"].get().strip(),
                                          "tz": tzv.get()}
             self.settings["start_stellarium"] = bool(st_var.get())
+            self.settings["close_stellarium"] = bool(cl_var.get())
             if st_path["v"]:
                 self.settings["stellarium_path"] = st_path["v"]
             self.save()

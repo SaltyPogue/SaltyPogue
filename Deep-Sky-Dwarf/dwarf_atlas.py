@@ -375,6 +375,30 @@ def stellarium_process_running():
         return stellarium_running()
 
 
+def close_stellarium(log=lambda s: None):
+    """Close Stellarium: first politely (its own Quit, through Remote Control, so it saves its settings),
+    then by asking Windows to close it, and if it's still there a few seconds later, it's ended."""
+    try:
+        req = urllib.request.Request(STELLARIUM + "/api/stelaction/do",
+                                     data=urllib.parse.urlencode({"id": "actionQuit_Global"}).encode())
+        _NO_PROXY.open(req, timeout=1.5).read()
+        log("Stellarium: asked it to quit")
+    except Exception:
+        pass
+    if os.name != "nt":
+        return
+    import subprocess
+    try:
+        # a hidden helper: gentle close now, forced close only if it's still running 8 s later
+        # (by then Deep Sky Dwarf itself has gone)
+        subprocess.Popen('cmd /c (timeout /t 2 /nobreak >nul & taskkill /IM stellarium.exe >nul 2>&1 & '
+                         'timeout /t 6 /nobreak >nul & taskkill /F /IM stellarium.exe >nul 2>&1)',
+                         creationflags=0x08000000 | 0x00000008, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    except Exception:
+        pass
+
+
 def start_stellarium_minimized(exe, log=lambda s: None):
     """Open Stellarium minimized, without taking the focus. Returns what happened, in words.
     Stellarium normally opens full screen, so its windows are also minimized as they appear."""

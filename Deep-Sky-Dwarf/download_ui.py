@@ -38,6 +38,8 @@ class DownloadUI:
             src = None
             try:
                 job["source"] = "Connecting to the telescope's files..."
+                dest.mkdir(parents=True, exist_ok=True)
+                dsy.set_folder_icon(dest, model_of(name))
                 src = dsy.open_source(ip, model_of(name))
                 job["source"] = ("USB cable (" + src.label + ")") if src.kind == "USB" else "Wi-Fi"
                 job["rep"] = dsy.sync(src, dest, on_progress=lambda r: job.__setitem__("rep", r),

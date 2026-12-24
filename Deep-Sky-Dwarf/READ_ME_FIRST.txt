@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.39
+DEEP SKY DWARF  2.41
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -93,6 +93,9 @@ Stellarium isn't open already, so you never get two copies). It finds
 Stellarium by itself; if it can't, click Settings > Choose... and pick
 stellarium.exe. To stop it opening Stellarium, untick "Open Stellarium
 (minimized) when Deep Sky Dwarf starts" in Settings.
+When you close Deep Sky Dwarf it closes Stellarium too (Stellarium is
+asked to quit normally, so it keeps its settings). To keep Stellarium
+open, untick "Close Stellarium when Deep Sky Dwarf closes" in Settings.
 
 PLAN A NIGHT (no telescope needed)
 -------------------------
@@ -273,9 +276,17 @@ DOWNLOAD ALL
   One click (top of the live view, or in the Gallery) copies everything
   stored on the telescope to your Desktop, one folder per telescope:
      Desktop\Dwarf 3 Newest Images      Desktop\Dwarf mini Newest Images
-  Inside it's laid out like the telescope: Astronomy (raw subs,
-  DWARF_DARK and CALI_FRAME darks, RESTACKED, Solving_Failed, STARTRAILS),
-  Normal_Photos, Burst, Panoramas, Videos, star_focus.
+  Inside, everything is sorted into:
+     Darks          CALI_FRAME and DWARF_DARK
+     DSO            the captures (the DWARF_RAW_... folders, raw subs and
+                    stacked results)
+     Restacked      Solving Failed      Star Trails
+     Photos (Normal_Photos)   Burst   Panoramas   Videos   Focus (star_focus)
+     Other          anything else the telescope stores
+  Files already downloaded by version 2.39 are moved into these folders,
+  not downloaded again.
+  Each telescope's folder gets its picture as the folder icon (D3, Mini,
+  Draco). If Windows still shows a plain folder, press F5 on the Desktop.
   * Only new or changed files are copied, so click it again after a night
     out and it picks up just the new pictures and any new or re-taken darks.
   * Nothing is ever deleted - not on the telescope, not on your PC.
