@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.42
+DEEP SKY DWARF  2.43
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -298,6 +298,22 @@ DOWNLOAD ALL
   * The first run can be big (all your raw subs). Stop stops cleanly; the
     next click carries on where it left off. Closing the window doesn't stop
     it - a notice pops up when it's done.
+
+PROCESS (StackingWizard and AstroWizard)
+  Process (top of the live view, the Gallery, or the Download window)
+  lists the captures Download All brought home - DSO, Sun, Moon, Planets,
+  Restacked - newest first, with how many frames each has and whether it
+  has been stacked. Browse... picks any other folder.
+  * Stack in StackingWizard: opens StackingWizard, copies the capture
+    folder's path (paste it into StackingWizard's folder box with Ctrl+V)
+    and shows the folder in Explorer. The stack it makes lands in that
+    folder.
+  * Open stack in AstroWizard: opens the newest stack of that capture
+    (a StackingWizard stack first, otherwise the telescope's own) straight
+    in AstroWizard.
+  Both programs are found on their own (Desktop, Downloads, Program Files -
+  the newest version if there are several). If one isn't found, click
+  Choose... next to it once.
 
 TROUBLESHOOTING
 ---------------

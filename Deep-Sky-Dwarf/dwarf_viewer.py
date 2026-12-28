@@ -57,13 +57,14 @@ from horizon_ui import HorizonUI
 from live_controls import LiveControlsUI
 from darks_ui import DarksUI
 from download_ui import DownloadUI
+from process_ui import ProcessUI
 from widgets import RoundButton as SmoothButton, style_window
 import sprites
 from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.42"
+APP_VERSION = "2.43"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -805,7 +806,7 @@ class SkyAnimator:
 
 # --------------------------------------------------------------------------- the app
 
-class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI, DownloadUI):
+class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI, DownloadUI, ProcessUI):
     def __init__(self, root):
         self.root = root
         root.title(APP_NAME)
@@ -1369,6 +1370,7 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI, DownloadUI):
         gal_btn, gal_item = self.add_button("Gallery", lambda: self.show_gallery(ip), 12, padx=16, pady=6)
         dl_btn, dl_item = self.add_button("Download All", lambda: self.download_all(ip), 12, kind="accent",
                                           padx=16, pady=6)
+        pr_btn, pr_item = self.add_button("Process", lambda: self.open_process(ip), 12, padx=16, pady=6)
 
         self.video_item = self.canvas.create_image(0, 0, anchor="center")
         self.items.append(self.video_item)
@@ -1460,6 +1462,7 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI, DownloadUI):
             self.canvas.coords(sched_item, w - 200, 32)
             self.canvas.coords(gal_item, w - 320, 32)
             self.canvas.coords(dl_item, w - 460, 32)
+            self.canvas.coords(pr_item, w - 590, 32)
             top, bottom = 64, h - 176
             vx1 = w - 20 - SIDE_W - 16
             self._video_area = (20, top, vx1, bottom)

@@ -96,6 +96,7 @@ class DownloadUI:
         stop_b = self.btn(row, "Stop", lambda: job.__setitem__("stop", True), size=11)
         stop_b.pack(side="left", padx=6)
         self.btn(row, "Open Folder", lambda: _open(job["dest"]), "accent", 11).pack(side="left", padx=6)
+        self.btn(row, "Process...", lambda: self.open_process(job["ip"]), size=11).pack(side="left", padx=6)
         self.btn(row, "Close", d.destroy, size=11).pack(side="left", padx=6)
         self.lbl(d, "Closing this window doesn't stop the download. Only new or changed files are copied, "
                     "and nothing is deleted from the telescope.", 9, C_DIM, wraplength=560,
