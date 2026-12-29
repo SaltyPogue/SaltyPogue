@@ -5,7 +5,7 @@ Restacked), or any folder you browse to. Both programs are found by themselves (
 Program Files ...) or picked once with Choose.
 
   StackingWizard doesn't take a folder when it starts, so the capture folder's path is copied for you to
-  paste into its folder box (Ctrl+V), and the folder is shown in Explorer.
+  paste into its folder box (Ctrl+V).
   AstroWizard opens a picture handed to it when it starts, so the stack opens straight away.
 Mixed into the App.
 """
@@ -232,10 +232,9 @@ class ProcessUI:
                 d.clipboard_clear()
                 d.clipboard_append(os.path.normpath(s["folder"]))
                 launch(p)
-                show_in_explorer(s["folder"])
                 say("StackingWizard is opening. The capture folder's path is copied: paste it into StackingWizard's "
-                    "folder box (Ctrl+V), or drag the folder in from the Explorer window. Its stack is saved in "
-                    "that same folder, so it shows up here for AstroWizard afterwards.", C_GOOD)
+                    "folder box (Ctrl+V). Its stack is saved in that same folder, so it shows up here for "
+                    "AstroWizard afterwards.", C_GOOD)
                 self.toast("StackingWizard opening - folder path copied", kind="good")
             except Exception as e:
                 say("Couldn't start StackingWizard: " + str(e), C_BAD)

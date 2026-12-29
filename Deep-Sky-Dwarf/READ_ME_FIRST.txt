@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.44
+DEEP SKY DWARF  2.45
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -167,6 +167,10 @@ FULL CONTROL
   This PC drives the telescope. The telescope accepts only one controller,
   so the phone app is locked out while Full Control is on. Click Watch Only
   to hand control back. Close the phone app before turning it on.
+  Restart (next to Calibrate, Full Control only) restarts the telescope -
+  handy when it gets stuck. Click it twice (the first click asks; if a
+  shoot is running, restarting ends it). It takes about a minute to come
+  back.
   IMPORTANT: after the telescope is turned on, open it in Live in the
   DWARFLAB app once (until the picture shows), then close the DWARFLAB
   app completely. Until that has happened the telescope ignores every
@@ -304,10 +308,9 @@ PROCESS (StackingWizard and AstroWizard)
   lists the captures Download All brought home - DSO, Sun, Moon, Planets,
   Restacked - newest first, with how many frames each has and whether it
   has been stacked. Browse... picks any other folder.
-  * Stack in StackingWizard: opens StackingWizard, copies the capture
-    folder's path (paste it into StackingWizard's folder box with Ctrl+V)
-    and shows the folder in Explorer. The stack it makes lands in that
-    folder.
+  * Stack in StackingWizard: opens StackingWizard and copies the capture
+    folder's path (paste it into StackingWizard's folder box with Ctrl+V).
+    The stack it makes lands in that folder.
   * Open stack in AstroWizard: opens the newest stack of that capture
     (a StackingWizard stack first, otherwise the telescope's own) straight
     in AstroWizard.

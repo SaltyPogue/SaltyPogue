@@ -230,6 +230,7 @@ C = {
     "set_ircut": (1, 10031),
     "eq_start": (3, 11018), "eq_stop": (3, 11019),
     "start_mosaic": (3, 11031),
+    "reboot": (5, 13505),                 # restart the telescope
     # dark frames: the newer "calibration frame" commands (DWARFLAB app 3.4+) ...
     "cali_list": (3, 11043), "cali_del": (3, 11044), "cali_start": (3, 11045), "cali_stop": (3, 11046),
     # ... and the older per-camera dark commands, used when the telescope doesn't know the newer ones

@@ -537,6 +537,39 @@ class ControlUI:
         lb.bind("<Double-Button-1>", lambda e: edit())
         refresh()
 
+    def do_restart_telescope(self):
+        """Restart (reboot) the telescope. Click twice: the first click asks."""
+        P = getattr(self, "_panel", None) or {}
+        b = P.get("restart_btn")
+        ip = self.current_ip
+        if not (self.control and self.in_control(ip)):
+            self.set_panel_note("Restart needs Full Control.")
+            return
+        now = time.time()
+        if now - getattr(self, "_restart_armed", 0) > 5:
+            self._restart_armed = now
+            shooting = self.control.shoot_running(wait=0)
+            if b:
+                b.configure(text="Sure? Click again")
+            self.set_panel_note(("A shoot is running - restarting ends it. " if shooting else "") +
+                                "Click Restart again within 5 seconds to restart the telescope.")
+            self.root.after(5200, lambda: b and b.winfo_exists() and b.configure(text="Restart"))
+            return
+        self._restart_armed = 0
+        if b:
+            b.configure(text="Restart")
+        c = self.control
+        try:
+            c.send_nowait("reboot")
+        except Exception as e:
+            self.set_panel_note("Restart didn't go through: " + self.err_text(e))
+            return
+        name = self.cameras.get(ip, "The telescope")
+        self.set_panel_note(f"{name} is restarting - about a minute. Then open it in Live in the DWARFLAB app, "
+                            "close that app, and click Full Control again.")
+        self.toast("Telescope restarting - about a minute", 5, kind="warn")
+        self.root.after(1500, lambda: self.release_control(quiet=True))
+
     def release_control(self, quiet=False):
         self.drive_stop()
         if self.control:
@@ -629,8 +662,10 @@ class ControlUI:
         # one row that fits the panel: the focus buttons are the same height and font as the others
         P["cal_btn_top"] = self.btn(tools, "Calibrate", self.do_calibrate, size=9, padx=7)
         P["cal_btn_top"].pack(side="left")
-        # focus, autofocus and EQ Mode are on the live view now (Focus button and the "..." menu)
-        self.lbl(tools, "Focus, AF and EQ Mode: on the live view", 9, C_DIM).pack(side="left", padx=(8, 0))
+        # focus, autofocus and EQ Mode are on the live view (Focus button, EQ / DK)
+        P["restart_btn"] = self.btn(tools, "Restart", self.do_restart_telescope, size=9, padx=7)
+        P["restart_btn"].pack(side="left", padx=(6, 0))
+        self.lbl(tools, "Focus, AF, EQ: on the picture", 9, C_DIM).pack(side="left", padx=(8, 0))
         P["tools"] = tools
         P["tools_item"] = cv.create_window(0, 0, window=tools, anchor="w", state="hidden")
         self.items.append(P["tools_item"])
