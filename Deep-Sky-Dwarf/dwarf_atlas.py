@@ -388,12 +388,19 @@ def close_stellarium(log=lambda s: None):
     if os.name != "nt":
         return
     import subprocess
+    hidden = 0x08000000                         # CREATE_NO_WINDOW: no black console windows
     try:
-        # a hidden helper: gentle close now, forced close only if it's still running 8 s later
-        # (by then Deep Sky Dwarf itself has gone)
-        subprocess.Popen('cmd /c (timeout /t 2 /nobreak >nul & taskkill /IM stellarium.exe >nul 2>&1 & '
-                         'timeout /t 6 /nobreak >nul & taskkill /F /IM stellarium.exe >nul 2>&1)',
-                         creationflags=0x08000000 | 0x00000008, stdin=subprocess.DEVNULL,
+        # ask Windows to close it (like clicking its X) - quick, hidden
+        subprocess.run(["taskkill", "/IM", "stellarium.exe"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=5, creationflags=hidden)
+    except Exception:
+        pass
+    try:
+        # if it's still there 8 s later (by then Deep Sky Dwarf has gone), end it. One hidden helper, which
+        # waits with ping (timeout.exe needs a visible console) and its children share its hidden console.
+        subprocess.Popen('cmd /c ping -n 9 127.0.0.1 >nul & tasklist /FI "IMAGENAME eq stellarium.exe" | '
+                         'find /I "stellarium.exe" >nul && taskkill /F /IM stellarium.exe >nul',
+                         creationflags=hidden | 0x00000200, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
     except Exception:
         pass
