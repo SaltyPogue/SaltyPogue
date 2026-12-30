@@ -194,7 +194,9 @@ def exposures_for(model):
 
 
 def gain_index(gain):
-    return int(gain) // 10 * 3        # 0->0, 10->3, ... 60->18 (DWARF gain table)
+    """Index in the OLD (DWARF II) gain table: 0->0, 10->3, ... 60->18. Only the older dark-frame commands
+    use it. Schedules and the live gain setting take the gain value itself (60 means 60)."""
+    return int(gain) // 10 * 3
 
 
 # parameter ids (astro mode, tele camera)
@@ -1422,7 +1424,9 @@ def build_task(t, model):
         "ra": float(t["ra"]), "dec": float(t["dec"]),
         "startTime": minute(t["start"]), "endTime": minute(t["end"]),
         "shutterIndex": idx, "shutterName": str(t["exposure"]),
-        "gainIndex": gain_index(t["gain"]), "gainName": str(int(t["gain"])),
+        # the gain value itself, like the official app (an old-table index here, e.g. 18 for 60, was read as
+        # gain 18 and rounded to 20 - field-found Dec 29 2026)
+        "gainIndex": int(t["gain"]), "gainName": str(int(t["gain"])),
         "count": int(t["frames"]), "stacked": None,
         "filterModeIndex": int(t["filter_index"]), "filterModeName": fname,
         "isMosaicMode": mosaic, "horizontalScale": int(mw) if mosaic else 100,
