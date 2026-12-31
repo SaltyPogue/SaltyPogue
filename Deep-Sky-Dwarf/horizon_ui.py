@@ -24,6 +24,8 @@ except ImportError:
     cv2 = None
 
 CANVAS_W, CANVAS_H = 960, 300
+SWEEP_SPEED = 0.3            # joystick speed (0..1). At full speed a DWARF 3 goes from stop to stop in about 10 s:
+                             # too fast to measure in twilight (the video saw 49 degrees of it)
 TILT = 0.75                  # second ring: tilted up by this much of the picture height (25 % overlap)
 
 
@@ -222,11 +224,13 @@ class HorizonUI:
         th.start()
         return th
 
-    def _ring(self, tr, cmd, direction, alt_guess, stop, progress, label, frames, full_turn=405.0, max_s=300.0):
+    def _ring(self, tr, cmd, direction, alt_guess, stop, progress, label, frames, full_turn=405.0, max_s=300.0,
+              guard=None, from_end=False):
         """One full turn (+ overlap) at a steady speed. The stepper motor turns at a constant rate, so each
         picture's direction comes from its time; the rate comes from timing the turn (time_turn).
         If the turn can't be timed (a plain sky all round), the video-measured turning is kept.
-        Returns True if the turn was timed."""
+        guard() is called every few seconds and raises to end the sweep (the Sun is coming up).
+        Returns (True if the turn was timed, degrees turned, True if it came to the end of its range)."""
         fw, fh = tr.fov
         cmd["angle"] = 90 if direction > 0 else 270
         tr.moving = (direction, 0)
@@ -234,15 +238,28 @@ class HorizonUI:
         first = None
         n0 = len(frames)
         last_keep = None
+        track, blocked, checked = [], None, t0
         while not stop.is_set() and time.time() - t0 < max_s:
             frame, cur = tr.step(alt_guess + tr.pitch)
             if frame is None:
                 continue
             now = tr.t
+            if guard and now - checked > 3:
+                guard()
+                checked = now
+            track.append((now, tr.yaw))
+            blocked = self.control.joystick_blocked_since(t0)
+            if blocked is None and now - t0 > 17:            # no pauses, but the picture isn't turning either
+                past = [p for p in track if p[0] >= now - 15]
+                ys = [p[1] for p in past]
+                if abs(ys[-1] - ys[0]) < 5 and max(ys) - min(ys) < 20:       # still, or rocking in place
+                    blocked = past[0][0]
+            if blocked is not None:
+                break
             if first is None and now - t0 > 1.2:        # past the speed-up
                 first = (tr.yaw, now)
             turned = abs(tr.yaw - first[0]) if first else 0.0
-            if last_keep is None or abs(tr.yaw - last_keep) >= 3.0:
+            if last_keep is None or abs(tr.yaw - last_keep) >= 3.0 or now - frames[-1]["t"] >= 0.5:
                 small = cv2.resize(frame, (dh.SWEEP_W * 2, int(dh.SWEEP_W * 2 * frame.shape[0] / frame.shape[1])),
                                    interpolation=cv2.INTER_AREA)
                 frames.append({"yaw": tr.yaw, "pitch": tr.pitch, "alt_guess": alt_guess, "img": small, "ring": label,
@@ -253,12 +270,20 @@ class HorizonUI:
                 break
         cmd["angle"] = None
         tr.moving = (0, 0)
-        if first is None:
-            return False
+        t_end = tr.t
+        if blocked is not None:                         # forget the bouncing at the end of the range
+            tr.vel = (0.0, 0.0)
+            frames[n0:] = [f for f in frames[n0:] if f["t"] <= blocked]
+            tr.yaw = [p[1] for p in track if p[0] <= blocked][-1] if track[0][0] <= blocked else track[0][1]
+            t_end = blocked
+            self.control.log.write(f"   {label}: end of the turning range (or not turning) after "
+                                   f"{blocked - t0:.1f} s")
+        if first is None or t_end <= first[1]:
+            return False, 0.0, blocked is not None
         ring = [f for f in frames[n0:] if f["steady"]]
         t_turn = self.time_turn(ring, tr.fov, alt_guess + tr.pitch, direction)
         try:
-            self.control.log.write(f"   {label}: measured {abs(tr.yaw - first[0]):.0f} deg in {tr.t - first[1]:.1f} s; "
+            self.control.log.write(f"   {label}: measured {abs(tr.yaw - first[0]):.0f} deg in {t_end - first[1]:.1f} s; "
                                    f"full turn timed at {t_turn if t_turn is None else round(t_turn, 2)} s")
         except Exception:
             pass
@@ -266,14 +291,19 @@ class HorizonUI:
         if t_turn:
             tr.rate = 360.0 / t_turn
             tr.rate_from_turn = True
+        elif from_end and blocked is not None and 150 <= abs(tr.yaw - track[0][1]) < 330:
+            # it went from one end of its range to the other. GoTo reaches every direction, so that is a full
+            # turn at least; the video saw less of it than there was
+            tr.rate = 360.0 / (t_end - t0)
+            tr.rate_from_turn = True
         if tr.rate and tr.rate_from_turn:
             for f in frames[n0:]:
                 if f["t"] >= tf:
                     f["yaw"] = y0 + direction * tr.rate * (f["t"] - tf)
-            tr.yaw = y0 + direction * tr.rate * (tr.t - tf)
-        elif tr.rate is None and tr.t - tf > 5:
-            tr.rate = abs(tr.yaw - y0) / (tr.t - tf)
-        return bool(t_turn)
+            tr.yaw = y0 + direction * tr.rate * (t_end - tf)
+        elif tr.rate is None and t_end - tf > 5:
+            tr.rate = abs(tr.yaw - y0) / (t_end - tf)
+        return bool(t_turn), abs(tr.yaw - y0), blocked is not None
 
     @staticmethod
     def time_turn(ring, fov, alt, direction):
@@ -380,6 +410,11 @@ class HorizonUI:
             raise dc.ControlError("Wait until the Sun has set: the telescope turns all the way round and must "
                                   "never sweep across the Sun. Best in the 30 minutes after sunset (or before "
                                   "sunrise).")
+
+        def guard():
+            if dh.sun_azalt(lat, lon, datetime.now(timezone.utc))[1] > -0.5:
+                raise dc.ControlError("Sweep stopped: the Sun is about to come up, and the telescope must never "
+                                      "sweep across it. Try again in the 30 minutes after sunset.")
         fov = dh.WIDE_FOV.get(ctl.model, dh.WIDE_FOV["dwarf3"])
         fw, fh = fov
         rows = 1 if fh >= 45 else 2
@@ -396,10 +431,25 @@ class HorizonUI:
             if reader.latest()[0] is None:
                 raise dc.ControlError("The wide-angle camera isn't sending a picture.")
             tr = SweepTrack(reader, fov)
-            holder = self._joystick_holder(cmd, float(self.settings.get("sweep_speed", 1.0)), done)
+            holder = self._joystick_holder(cmd, float(self.settings.get("sweep_speed", SWEEP_SPEED)), done)
             started = time.time()
-            closed.append(self._ring(tr, cmd, +1, alt_guess, stop, progress, "Ring 1" if rows > 1 else "Sweep",
-                                     frames))
+            label = "Ring 1" if rows > 1 else "Sweep"
+            way = +1
+            timed, turned, blocked = self._ring(tr, cmd, way, alt_guess, stop, progress, label, frames, guard=guard)
+            if blocked and not timed and not stop.is_set():
+                # it can only turn so far each way and started too near that end. Now that it's at the end,
+                # the other way has the whole range: start over from here.
+                progress({"stage": "It can't turn further that way. Starting over, the other way round..."})
+                self._settle(tr, 1.5, alt_guess)
+                frames.clear()
+                tr, way, started = SweepTrack(reader, fov), -1, time.time()
+                timed, turned, blocked = self._ring(tr, cmd, way, alt_guess, stop, progress, label, frames,
+                                                    guard=guard, from_end=True)
+                if blocked and not timed and turned < 300 and not stop.is_set():
+                    raise dc.ControlError(f"The telescope stopped turning both ways (about {turned:.0f}\u00b0 seen). "
+                                          "Check that nothing is in its way and that it's in ALT/AZ, not EQ, "
+                                          "then try again.")
+            closed.append(timed)
             if rows > 1 and not stop.is_set():
                 self._settle(tr, 1.0, alt_guess + tr.pitch)       # coming to a stop is measured too
                 progress({"stage": "Tilting up for the second ring..."})
@@ -411,7 +461,8 @@ class HorizonUI:
                 cmd["angle"], tr.moving = None, (0, 0)
                 self._settle(tr, 1.0, alt_guess + tr.pitch)
                 n1 = len(frames)
-                closed.append(self._ring(tr, cmd, -1, alt_guess, stop, progress, "Ring 2", frames))
+                closed.append(self._ring(tr, cmd, -way, alt_guess, stop, progress, "Ring 2", frames,
+                                         guard=guard)[0])
                 r1 = [f for f in frames[:n1] if f["ring"] == "Ring 1"]
                 r2 = frames[n1:]
                 dyaw, dpitch = self._match_rings(r1, r2, fov, 1 - TILT)

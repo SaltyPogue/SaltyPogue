@@ -15,6 +15,7 @@ import struct
 import threading
 import time
 import uuid
+from collections import deque
 from datetime import datetime
 
 import dwarf_errors
@@ -404,6 +405,7 @@ class ControlSession:
         self._capture_started_at = 0.0
         self._last_progress_at = 0.0
         self._stop_seq = 0
+        self._joy_replies = deque(maxlen=80)   # when the telescope answered each joystick command
         self._tracking_notice_at = 0.0
         self._last_rx = 0.0               # when the telescope last sent anything
         self._notice_at = {}              # notice cmd -> when it last arrived
@@ -600,6 +602,8 @@ class ControlSession:
                                      ((self._capture_running or self._last_progress_at) and active))
             self.state.update({k: v for k, v in info.items() if k != "code"})
             changed = "status"
+        elif cmd == 14006:
+            self._joy_replies.append(time.time())
         elif cmd == 15255:
             self._notice_at[15255] = time.time()          # exposure countdown: a frame is being taken
             self.state["exposing_at"] = time.time()
@@ -1035,6 +1039,23 @@ class ControlSession:
         device_angle = (90 - angle_deg) % 360
         self.state["tracking"] = False          # moving by hand ends tracking
         self.send_nowait("joystick", f_double(1, device_angle) + f_double(2, max(0.05, min(1.0, speed))))
+
+    def joystick_blocked_since(self, since, now=None):
+        """When the telescope began pushing against the end of its turning range, or None.
+        It gives no error there: it bounces back and tries again about once a second, and each time leaves
+        the joystick commands unanswered for about 0.55 s (normally it answers every 0.1 s). Seen on a
+        DWARF 3, Dec 31 2026. Only answers after `since` count; five such pauses in a row are needed."""
+        now = time.time() if now is None else now
+        ts = [t for t in list(self._joy_replies) if t >= since]
+        pauses = [a for a, b in zip(ts, ts[1:]) if b - a > 0.4]
+        if len(pauses) < 5 or now - pauses[-1] > 4:
+            return None
+        run = [pauses[-1]]
+        for t in reversed(pauses[:-1]):
+            if run[-1] - t > 4:
+                break
+            run.append(t)
+        return run[-1] if len(run) >= 5 else None
 
     def joystick_stop(self):
         self.send_nowait("joystick_stop")
