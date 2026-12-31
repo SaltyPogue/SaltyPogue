@@ -2289,7 +2289,7 @@ class ControlUI:
             if s.get("gain"):
                 bits.append(f"gain {s['gain']}")
             if s.get("filter"):
-                bits.append(str(s["filter"]))
+                bits.append(ds.filter_text(s["filter"]))
             self.lbl(f, when, 9, C_DIM).pack(anchor="w", padx=8)
             self.lbl(f, "  ·  ".join(bits), 9, C_DIM, wraplength=220, justify="left").pack(anchor="w", padx=8)
             row = tk.Frame(f, bg="#202024")

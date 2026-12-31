@@ -215,6 +215,52 @@ def _rgba(color):
     return tuple(color[:3]) + (255,)
 
 
+def icon_aperture(color="#ffffff"):
+    """Exposure: a camera iris closing - six blades round a small hexagonal opening."""
+    import math
+    im, d = _canvas(18, 18)
+    c, s = _rgba(color), SS
+    o, R, r = 9 * s, 7.6 * s, 3.1 * s
+    d.ellipse((o - R, o - R, o + R, o + R), outline=c, width=int(1.4 * s))
+    pt = lambda rad, deg: (o + rad * math.cos(math.radians(deg)), o + rad * math.sin(math.radians(deg)))
+    for k in range(6):                      # each blade edge: one side of the hexagon, run on to the rim
+        a, b = pt(r, 60 * k), pt(r, 60 * k + 60)
+        ux, uy = (b[0] - a[0]) / r, (b[1] - a[1]) / r
+        t = -r / 2 + math.sqrt((R - 0.7 * s) ** 2 - (r * math.sqrt(3) / 2) ** 2)      # from b to the rim
+        d.line((a[0], a[1], b[0] + ux * t, b[1] + uy * t), fill=c, width=int(1.2 * s))
+    return _done(im, shadow=False)
+
+
+def icon_bulb(color="#ffffff"):
+    """Gain: a lightbulb."""
+    im, d = _canvas(14, 18)
+    c, s = _rgba(color), SS
+    d.ellipse((1.5 * s, 1 * s, 12.5 * s, 12 * s), fill=c)
+    d.polygon([(3.2 * s, 9.6 * s), (10.8 * s, 9.6 * s), (9.2 * s, 13 * s), (4.8 * s, 13 * s)], fill=c)
+    for y in (13.9, 15.7):
+        d.rounded_rectangle((4.8 * s, y * s, 9.2 * s, (y + 1.1) * s), radius=0.5 * s, fill=c)
+    dark = (20, 20, 24, 255)                # filament
+    d.line((5.3 * s, 7 * s, 6.3 * s, 8.6 * s, 7 * s, 7 * s, 7.7 * s, 8.6 * s, 8.7 * s, 7 * s), fill=dark,
+           width=int(0.9 * s), joint="curve")
+    d.line((7 * s, 8.6 * s, 7 * s, 12.6 * s), fill=dark, width=int(0.8 * s))
+    return _done(im, shadow=False)
+
+
+def expand_button(shrink=False):
+    """Camera full screen: arrows to two corners pointing out (or in, to go back)."""
+    im, d = _canvas(34, 30)
+    s = SS
+    d.rounded_rectangle((1 * s, 1 * s, 33 * s, 29 * s), radius=6 * s, fill=BTN)
+    for sx, sy in ((1, -1), (-1, 1)):
+        near, far = (17 * s + sx * 2.5 * s, 15 * s + sy * 2.5 * s), (17 * s + sx * 9 * s, 15 * s + sy * 9 * s)
+        tip = near if shrink else far
+        k = 1 if shrink else -1
+        d.line((*near, *far), fill=ACCENT_HI, width=2 * s)
+        d.line((tip[0] + k * sx * 5 * s, tip[1], *tip, tip[0], tip[1] + k * sy * 5 * s), fill=ACCENT_HI, width=2 * s,
+               joint="curve")
+    return _done(im, shadow=False)
+
+
 def icon_thermo(color="#ffffff"):
     im, d = _canvas(12, 18)
     c = _rgba(color)

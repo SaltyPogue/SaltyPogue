@@ -62,7 +62,7 @@ EXPOSURES = [("1", 120), ("2", 129), ("4", 138), ("5", 141), ("8", 147), ("10", 
              ("15", 156), ("30", 159), ("45", 160), ("60", 162), ("90", 163), ("120", 165)]
 EXPOSURES_MINI_EXTRA = [("180", 168)]
 GAINS = list(range(40, 241, 10))           # astro gain range (displayed value)
-FILTERS = [("Astro Filter", 1, "Astro (broadband)"), ("Duo-Band Filter", 2, "Duo-band (nebula)")]
+FILTERS = [("Astro Filter", 1, "Astro (broadband)"), ("Duo-Band Filter", 2, "Duo-Band (HO)")]
 # DWARF 3 also has a VIS (daylight) filter in slot 0. The mini's slot 0 is its Dark filter, which the
 # official app only uses inside "Take Dark", so it isn't offered here.
 FILTERS_DWARF3 = [("VIS Filter", 0, "VIS (daylight)")] + FILTERS
@@ -161,7 +161,7 @@ def parse_param_tables(payload):
 def filters_for(model):
     live = (LIVE_TABLES.get(model) or {}).get("filters")
     if live:
-        return live
+        return [(n, i, "Duo-Band (HO)" if label.lower().startswith("duo") else label) for n, i, label in live]
     return FILTERS_DWARF3 if model == "dwarf3" else FILTERS
 
 

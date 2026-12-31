@@ -144,7 +144,7 @@ class LiveControlsUI:
 
     def _update_live_controls(self, force=False):
         L = getattr(self, "_lc", None)
-        if not L or not getattr(self, "_video_area", None):
+        if self._cam_full or not L or not getattr(self, "_video_area", None):
             return
         cv = self.canvas
         full = bool(self.current_ip and self.in_control(self.current_ip))
