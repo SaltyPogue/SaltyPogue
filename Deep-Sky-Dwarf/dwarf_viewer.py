@@ -64,7 +64,7 @@ from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.47"
+APP_VERSION = "2.48"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -886,9 +886,10 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI, DownloadUI, ProcessUI):
         self.video_photo = None
         self.last_frame_id = -1
         self.fullscreen = False
+        self._cam_full = False      # camera full screen: only the picture and the bar under it
 
         self.canvas.bind("<Configure>", self._on_resize)
-        root.bind("<Escape>", lambda e: self.set_fullscreen(False))
+        root.bind("<Escape>", lambda e: self.set_cam_full(False) if self._cam_full else self.set_fullscreen(False))
         root.bind("<F11>", lambda e: self.set_fullscreen(not self.fullscreen))
         for key in ("Up", "Down", "Left", "Right"):
             root.bind(f"<KeyPress-{key}>", lambda e: self.on_key(e, True))
@@ -959,6 +960,9 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI, DownloadUI, ProcessUI):
             self._redraw_background()
 
     def clear_screen(self):
+        if self._cam_full:
+            self._cam_full = False
+            self.set_fullscreen(self._full_before)
         self.set_bg_style("home")
         self.stop_stream()
         if self.poller:
@@ -1338,6 +1342,8 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI, DownloadUI, ProcessUI):
             "Telephoto / Wide Angle  -  switch between the two lenses.\n"
             "Save Picture  -  saves what you see to Pictures > Deep Sky Dwarf.\n"
             "Full Screen  -  fills the screen. Press Esc to go back.\n"
+            "Arrows on the picture (top-right)  -  fills the screen with just the picture\n"
+            "     and the bar under it. Press Esc to go back.\n"
             "Watch Only / Full Control  -  Full Control lets this PC drive the telescope\n"
             "     (Drive, GoTo, Shoot tabs and schedule editing); the phone app is locked out\n"
             "     while it's on. Switch back to Watch Only to hand control back.\n"
@@ -1442,6 +1448,7 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI, DownloadUI, ProcessUI):
         self._sensors = sn
 
         self.build_panel(ip)
+        self._build_cam_full()
 
         def layout_sensors(w, h, top, bottom):
             x0, x1 = w - 20 - SIDE_W, w - 20
@@ -1492,6 +1499,7 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI, DownloadUI, ProcessUI):
             for i, b in enumerate((tele_btn, wide_btn, snap_btn, full_btn)):
                 b.w = gap - 22
                 b.place(w / 2 + (i - 1.5) * gap, y)
+            self._layout_cam_full(w, h)
             self.last_frame_id = -1   # force redraw at new size
 
         self.layout = layout
@@ -1834,6 +1842,7 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI, DownloadUI, ProcessUI):
         self._update_frame_clock()
         self._update_pip()
         self._update_live_controls()
+        self._update_cam_icon()
         if int(time.time()) != getattr(self, "_bar_sec", 0):     # clock in the status bar, once a second
             self._bar_sec = int(time.time())
             self._render_status_bar()
@@ -2008,7 +2017,7 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI, DownloadUI, ProcessUI):
 
     def _update_pip(self):
         pp, pr = getattr(self, "_pip", None), getattr(self, "_pip_reader", None)
-        if not pp or not pr or not getattr(self, "_video_area", None):
+        if self._cam_full or not pp or not pr or not getattr(self, "_video_area", None):
             return
         px0, py0, px1, py1 = self._pip_rect()
         if pr.state not in ("live", "reconnecting"):
@@ -2113,7 +2122,7 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI, DownloadUI, ProcessUI):
 
     def _update_frame_clock(self):
         fc = getattr(self, "_fclock", None)
-        if not fc or not getattr(self, "_video_area", None):
+        if self._cam_full or not fc or not getattr(self, "_video_area", None):
             return
         cv = self.canvas
         res = self._frame_clock_state()
@@ -2153,13 +2162,84 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI, DownloadUI, ProcessUI):
                 fc["photo"] = ImageTk.PhotoImage(rgba)
                 cv.itemconfigure(fc["img"], image=fc["photo"])
 
+    # ----- camera full screen: the picture and the bar under it, nothing else
+
+    def _build_cam_full(self):
+        cv = self.canvas
+        cf = {"curtain": cv.create_rectangle(0, 0, 0, 0, fill="#000000", outline="", state="hidden"), "shown": None}
+        try:
+            cf["imgs"] = [ImageTk.PhotoImage(sprites.expand_button(s)) for s in (False, True)]
+        except Exception:
+            cf["imgs"] = ["", ""]
+        cf["icon"] = cv.create_image(0, 0, image=cf["imgs"][0], anchor="ne")
+        cv.tag_bind(cf["icon"], "<Button-1>", lambda e: self.set_cam_full(not self._cam_full))
+        self.items += [cf["curtain"], cf["icon"]]
+        self._cf = cf
+
+    def set_cam_full(self, on):
+        on = bool(on)
+        if on == self._cam_full:
+            return
+        if on:
+            self._full_before = self.fullscreen
+        self._cam_full = on
+        self.set_fullscreen(True if on else self._full_before)
+        cv, v = self.canvas, self._viewer
+        if not on:                      # put the picture back under everything that is drawn on it
+            cv.itemconfigure(self._cf["curtain"], state="hidden")
+            cv.tag_lower(v["message"], self._tele_box["rect"])
+            cv.tag_lower(self.video_item, v["box"])
+            cv.tag_lower(v["screen"], self.video_item)
+        self.layout()
+
+    def _layout_cam_full(self, w, h):
+        """Last step of the live screen's layout. In camera full screen a black curtain covers the rest of the
+        screen, the picture and its bar go on top of it, and the ordinary buttons (always drawn over a
+        canvas) move out of sight; the next ordinary layout puts them back."""
+        cv, cf, v = self.canvas, self._cf, self._viewer
+        if self._cam_full:
+            x0, y0, x1, y1 = self._video_area = (8, 0, w - 8, h - 42)
+            for item in cv.find_all():
+                if cv.type(item) == "window":
+                    cv.coords(item, -9000, -9000)
+            cv.coords(cf["curtain"], 0, 0, w, h)
+            cv.itemconfigure(cf["curtain"], state="normal")
+            cv.coords(v["screen"], x0, y0, x1, y1)
+            cv.coords(self.video_item, (x0 + x1) / 2, (y0 + y1) / 2)
+            cv.coords(v["message"], (x0 + x1) / 2, (y0 + y1) / 2)
+            for item in (cf["curtain"], v["screen"], self.video_item, v["message"]):
+                cv.tag_raise(item)
+            self._hide_tele_box()
+            self._render_status_bar()
+        cv.coords(cf["icon"], self._video_area[2] - 8, self._video_area[1] + 8)
+        cv.itemconfigure(cf["icon"], image=cf["imgs"][1 if self._cam_full else 0])
+        cv.tag_raise(cf["icon"])
+        cf["shown"] = None
+        self._update_cam_icon()
+
+    def _update_cam_icon(self):
+        """In camera full screen the button hides until the mouse moves."""
+        cf = getattr(self, "_cf", None)
+        if not cf:
+            return
+        moved = (getattr(self, "_lc", None) or {}).get("moved", 0)
+        show = not self._cam_full or time.time() - moved < 4
+        if show != cf["shown"]:
+            cf["shown"] = show
+            self.canvas.itemconfigure(cf["icon"], state="normal" if show else "hidden")
+
     def _build_status_bar(self):
         """One line under the live view, like the DWARFLAB app, on a rounded bar: the shoot's settings on
         the left; temperature, battery, storage and the time on the right, each with a small drawn icon."""
         cv = self.canvas
         sb = {"imgs": {}}
         sb["strip"] = cv.create_image(0, 0, anchor="w")
-        sb["settings"] = self.add_text("", 11, C_TEXT, bold=True, anchor="w")
+        for k in ("exp", "gain"):
+            sb[k + "_ic"] = cv.create_image(0, 0, anchor="w", state="hidden")
+            sb[k + "_txt"] = self.add_text("", 11, C_TEXT, bold=True, anchor="w")
+            self.items.append(sb[k + "_ic"])
+        sb["settings"] = self.add_text("", 11, C_TEXT, bold=True, anchor="w")       # filter and target
+        sb["mount_txt"] = self.add_text("", 11, C_TEXT, bold=True, anchor="e")
         for k in ("temp", "batt", "store", "clock"):
             sb[k + "_ic"] = cv.create_image(0, 0, anchor="e")
             sb[k + "_txt"] = self.add_text("", 11, C_TEXT, bold=True, anchor="e")
@@ -2186,20 +2266,15 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI, DownloadUI, ProcessUI):
             return fallback
 
     def _reported_settings(self, p):
-        """Exposure, gain and filter of a shoot started elsewhere (phone app or a schedule). Exposure and gain
-        are what the telescope says it is using, not what was planned; anything it doesn't send is left out."""
-        p, parts = p or {}, []
+        """(exposure, gain, filter) of a shoot started elsewhere (phone app or a schedule). Exposure and gain
+        are what the telescope says it is using, not what was planned; anything it doesn't send is ''."""
+        p, exp = p or {}, ""
         if p.get("exp_index") is not None:
             tables = dc.PHOTO_EXPOSURES + dc.EXPOSURES + dc.EXPOSURES_MINI_EXTRA + list(
                 dc.exposures_for(dc.model_key(self.cameras.get(self.current_ip))))
             name = {i: n for n, i in tables}.get(p["exp_index"])
-            if name:
-                parts.append(f"\u23f1 {name} s")
-        if p.get("gain") is not None:
-            parts.append(f"\u2600 {p['gain']}")
-        if p.get("filter"):
-            parts.append(p["filter"])
-        return parts
+            exp = f"{name} s" if name else ""
+        return exp, "" if p.get("gain") is None else str(p["gain"]), p.get("filter") or ""
 
     def _render_status_bar(self):
         sb = getattr(self, "_sbar", None)
@@ -2213,13 +2288,17 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI, DownloadUI, ProcessUI):
         # left: settings of the shoot (from this app if it started it, else as the telescope reports them)
         shoot = st.get("shoot") if self.in_control(self.current_ip) and st.get("capturing") else None
         if shoot:
-            parts = [f"\u23f1 {shoot['exposure']} s", f"\u2600 {shoot.get('gain', '--')}"]
-            if shoot.get("filter"):
-                parts.append(shoot["filter"])
+            exp, gain, filt = f"{shoot['exposure']} s", str(shoot.get("gain", "--")), shoot.get("filter") or ""
         else:
-            parts = self._reported_settings(st.get("progress")) if st.get("capturing") else []
+            exp, gain, filt = self._reported_settings(st.get("progress")) if st.get("capturing") else ("", "", "")
+        filt = ds.filter_text(filt)
         target = (st.get("progress") or {}).get("target") or st.get("tracking_target") if st.get("capturing") else ""
-        cv.itemconfigure(sb["settings"], text="    ".join(parts + ([target.strip()] if target else [])))
+        target = (target or "").strip()
+        for k, text, make in (("exp", exp, sprites.icon_aperture), ("gain", gain, sprites.icon_bulb)):
+            cv.itemconfigure(sb[k + "_txt"], text=text)
+            cv.itemconfigure(sb[k + "_ic"], image=self._sbar_img(k, lambda: make(C_TEXT)),
+                             state="normal" if text else "hidden")
+        cv.itemconfigure(sb["mount_txt"], text=st.get("mount") or "")
         # right side
         tc = d.get("temp_c", d.get("sensor_temp_c"))
         tcol = C_TEXT if tc is None or tc < 45 else yellow
@@ -2249,15 +2328,33 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI, DownloadUI, ProcessUI):
             sb["strip_img"] = self._sbar_img(f"strip{sb['strip_w']}", lambda: sprites.info_strip(sb["strip_w"], 30))
             cv.itemconfigure(sb["strip"], image=sb["strip_img"])
         cv.coords(sb["strip"], x0, y)
-        x = x1 - 16
-        for k, fallback in (("clock", 64), ("store", 44), ("batt", 36), ("temp", 40)):
-            cv.coords(sb[k + "_txt"], x, y)
-            x -= self._text_w(sb[k + "_txt"], fallback) + 6
-            cv.coords(sb[k + "_ic"], x, y)
-            x -= {"clock": 18, "store": 14, "batt": 26, "temp": 12}[k] + 18
-        cv.coords(sb["settings"], x0 + 16, y)
+        words = lambda t: "    ".join(s for s in (filt, t) if s)
+        cv.itemconfigure(sb["settings"], text=words(target))
+        for gap in (18, 9):                      # closer together if the bar is too short for it all
+            x = x1 - 16
+            for k, fallback in (("clock", 64), ("store", 44), ("batt", 36), ("temp", 40)):
+                cv.coords(sb[k + "_txt"], x, y)
+                x -= self._text_w(sb[k + "_txt"], fallback) + 6
+                cv.coords(sb[k + "_ic"], x, y)
+                x -= {"clock": 18, "store": 14, "batt": 26, "temp": 12}[k] + gap
+            cv.coords(sb["mount_txt"], x, y)
+            right = x - (self._text_w(sb["mount_txt"], 50) + gap if st.get("mount") else 0)
+            x = x0 + 16
+            for k, text, iw in (("exp", exp, 18), ("gain", gain, 14)):
+                if text:
+                    cv.coords(sb[k + "_ic"], x, y)
+                    cv.coords(sb[k + "_txt"], x + iw + 5, y)
+                    x += iw + 5 + self._text_w(sb[k + "_txt"], 36) + gap
+            cv.coords(sb["settings"], x, y)
+            if x + self._text_w(sb["settings"], 150) <= right:
+                break
+        else:                                    # still too long: shorten the target's name
+            for n in range(len(target) - 1, -1, -1):
+                cv.itemconfigure(sb["settings"], text=words(target[:n].rstrip() + "\u2026" if n else ""))
+                if x + self._text_w(sb["settings"], 150) <= right:
+                    break
         cv.tag_raise(sb["strip"])
-        for k in ("settings", "temp_txt", "temp_ic", "batt_txt", "batt_ic", "store_txt", "store_ic", "clock_txt",
+        for k in ("exp_txt", "exp_ic", "gain_txt", "gain_ic", "mount_txt", "settings", "temp_txt", "temp_ic", "batt_txt", "batt_ic", "store_txt", "store_ic", "clock_txt",
                   "clock_ic"):
             cv.tag_raise(sb[k])
 
@@ -2338,7 +2435,7 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI, DownloadUI, ProcessUI):
         tb = getattr(self, "_tele_box", None)
         if not tb:
             return
-        if self.lens != "wide":
+        if self.lens != "wide" or self._cam_full:
             self._hide_tele_box()
             return
         cx, cy = self.canvas.coords(self.video_item)[:2]

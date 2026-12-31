@@ -7,7 +7,8 @@ It never takes the "master lock", so the DWARFLAB app can still connect whenever
 Messages used (from the community dwarf_python_api project, MIT licence):
   16405 GET_DEVICE_STATE_INFO (module 14)  -> ResGetDeviceStateInfo
         6 device_state_info { 3 charging_state{1 state}  4 storage_info{1 available 2 total 4 is_valid}
-                              7 temperature{1 code 2 temp_c}  9 battery_info{1 percentage} }
+                              7 temperature{1 code 2 temp_c}  9 battery_info{1 percentage}
+                              10 polar axis{1 azimuth 2 altitude, degrees (doubles)} - only in EQ mode }
         2 tele / 3 wide camera_state_info { 1 exclusive_state{ 1 capture_raw_state{1 state} ... }
                                             7 cmos_temperature{1 temp_c} }
   Notifications the telescope pushes:
@@ -19,6 +20,7 @@ Messages used (from the community dwarf_python_api project, MIT licence):
 """
 
 import socket
+import struct
 import time
 
 from dwarf_schedule import (_WebSocket, _Closed, _parse, _int, _str, build_packet, decode_packet,
@@ -52,6 +54,19 @@ def _storage_gb(available, total):
     return float(available), float(total)
 
 
+def _mount_mode(dev):
+    """'EQ' or 'ALT/AZ'. Worked out from replies of both telescopes, not from a published description: tilted
+    for EQ, the telescope reports where its axis points (seen: azimuth 359.9 / 0.7, altitude 28.2 / 29.0 at
+    latitude 28.5, i.e. at the pole); replies 20 bytes shorter, without it, are taken as alt-az, and so is an
+    axis that points straight up."""
+    ax = _sub(dev, 10)
+    v = ax.get(2, [None])[-1] if ax else None
+    if not isinstance(v, int):
+        return "ALT/AZ"
+    alt = abs(struct.unpack("<d", struct.pack("<Q", v))[0])
+    return "EQ" if 1 < alt < 80 else "ALT/AZ"
+
+
 def _camera_capturing(cam):
     if not cam:
         return False
@@ -70,6 +85,7 @@ def decode_state_info(data):
     out = {"code": _int(f, 7, bits=32)}
     dev = _sub(f, 6)
     if dev:
+        out["mount"] = _mount_mode(dev)
         bat = _sub(dev, 9)
         if bat is not None:
             out["battery"] = max(0, min(100, _int(bat, 1, bits=32)))

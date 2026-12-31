@@ -389,6 +389,12 @@ def sort_schedules(schedules):
     return sorted(schedules, key=key)
 
 
+def filter_text(name):
+    """How a filter is shown: 'Astro', 'VIS', 'Duo-Band (HO)' (it goes by both names)."""
+    name = str(name or "").replace(" Filter", "").strip()
+    return "Duo-Band (HO)" if name.lower().replace(" ", "-").startswith("duo") else name
+
+
 def describe_task(task):
     """Return (title, details, (state_label, state_kind)) for one target in a schedule."""
     p = task.get("params", {})
@@ -410,7 +416,7 @@ def describe_task(task):
     if p.get("count"):
         bits.append(f"{p['count']} frames")
     if p.get("filterModeName"):
-        bits.append(f"filter: {p['filterModeName']}")
+        bits.append(f"filter: {filter_text(p['filterModeName'])}")
     if p.get("isMosaicMode"):
         bits.append("mosaic")
     state = TASK_STATE.get(task.get("state", 0), ("Unknown", "planned"))
