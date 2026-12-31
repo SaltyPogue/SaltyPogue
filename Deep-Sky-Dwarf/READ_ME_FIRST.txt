@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.48
+DEEP SKY DWARF  2.49
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -74,8 +74,11 @@ QUICK SWEEP (best, a few minutes) - in the 30 minutes after sunset
      time you Calibrate afterwards, the app takes three quick looks at
      your skyline and lines the map up with the stars by itself (or
      click Line Up). Same spot, later nights: nothing to do.
-It won't start until the Sun has set: the telescope turns all the way
-round and must never sweep across the Sun.
+The telescope can only turn so far each way. If it comes to that end
+before a full turn, it starts over the other way round by itself.
+It won't start until the Sun has set, and stops by itself if the Sun is
+about to come up: the telescope turns all the way round and must never
+sweep across the Sun.
 
 NIGHT SCAN (any clear night after Calibrate, 10-25 minutes) - stops at
 each of about 28 directions (12 on a Draco). Use it if you miss
