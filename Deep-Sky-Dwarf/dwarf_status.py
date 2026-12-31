@@ -14,6 +14,7 @@ Messages used (from the community dwarf_python_api project, MIT licence):
         15201 battery %  (ComResWithInt: 1 value)       15202 charging (ComResWithInt)
         15203 storage    (StorageInfo)                  15243 temperature (Temperature)
         15209 / 15237 / 15263 capture progress { 1 total 2 update_type 3 current 4 stacked 7 target_name }
+                              5 exp_index 6 gain_index (old gain table: 18 = gain 60, also on DWARF 3 / mini)
                               (15263 mosaic also: 8 horizontal_scale 9 vertical_scale 11 fov_id 12 fov_total)
 """
 
@@ -21,7 +22,8 @@ import socket
 import time
 
 from dwarf_schedule import (_WebSocket, _Closed, _parse, _int, _str, build_packet, decode_packet,
-                            ScheduleError, TelescopeBusy, CONTROL_PORT)
+                            decode_all_schedules, ScheduleError, TelescopeBusy, CONTROL_PORT,
+                            MODULE_SHOOTING_SCHEDULE, CMD_GET_ALL_SHOOTING_SCHEDULE)
 
 MODULE_DEVICE_CONFIG = 14
 CMD_GET_DEVICE_STATE_INFO = 16405
@@ -101,6 +103,9 @@ def decode_progress(data, cmd):
         "current": _int(f, 3, bits=32), "stacked": _int(f, 4, bits=32),
         "has_current": ut in (0, 2), "has_stacked": ut in (1, 2) or 4 in f,
         "target": _str(f, 7), "kind": PROGRESS_CMDS.get(cmd, ""), "at": time.time(),
+        # the settings the telescope is really using (missing on anything that doesn't send them)
+        **({"exp_index": _int(f, 5, bits=32)} if 5 in f else {}),
+        **({"gain": _int(f, 6, bits=32) * 10 // 3} if 6 in f else {}),
         # mosaic only (15263): which panel of how many (field 11 fov_id, 12 fov_total)
         **({"panel": _int(f, 11, bits=32), "panels": _int(f, 12, bits=32)} if cmd == 15263 and 12 in f else {}),
     }
@@ -117,12 +122,33 @@ def panel_text(p):
     return f"panel {min(max(n, 1), p['panels'])} of {p['panels']}"
 
 
+def shoot_key(p):
+    """What makes one shoot different from the next, as far as its settings go."""
+    return tuple(p.get(k) for k in ("target", "total", "exp_index", "gain"))
+
+
+def running_filter(schedules, target):
+    """Filter of the scheduled target being shot now ('Duo-Band'), or '' if the shoot isn't from a schedule."""
+    target = (target or "").strip()
+    for s in schedules:
+        if s.get("state") != 2:
+            continue
+        for t in s.get("tasks") or []:
+            p = t.get("params") or {}
+            if t.get("state") == 1 and target and target in (str(p.get("name") or "").strip(),
+                                                             str(p.get("wellknownName") or "").strip()):
+                return str(p.get("filterModeName") or "").replace(" Filter", "").strip()
+    return ""
+
+
 def merge_progress(old, new):
     """Fold one progress message into what we already know about the shoot."""
     same_shoot = bool(old) and old.get("kind") == new.get("kind") and (
         not new.get("target") or not old.get("target") or new["target"] == old["target"])
     if same_shoot and new.get("has_current") and 0 < new["current"] < old.get("current", 0):
         same_shoot = False        # the frame count started over: a new shoot of the same target
+    if same_shoot and any(k in old and k in new and old[k] != new[k] for k in ("exp_index", "gain")):
+        same_shoot = False        # same target, other settings
     if not same_shoot:
         out = dict(new)
         if not new.get("has_current"):
@@ -139,6 +165,9 @@ def merge_progress(old, new):
         out["total"] = new["total"]
     if new.get("target"):
         out["target"] = new["target"]
+    for k in ("exp_index", "gain", "filter"):
+        if k in new:
+            out[k] = new[k]
     if new.get("panels"):
         out["panel"], out["panels"] = new.get("panel", 0), new["panels"]
         out["panel0"] = bool(old.get("panel0") or new.get("panel") == 0)   # counted from 0?
@@ -154,8 +183,10 @@ def merge_progress(old, new):
     return out
 
 
-def fetch_status(ip, listen=2.0, capture_listen=7.0, timeout=6.0):
-    """One short visit to the telescope. Returns a dict of whatever it reported."""
+def fetch_status(ip, listen=2.0, capture_listen=7.0, timeout=6.0, want_filter=None):
+    """One short visit to the telescope. Returns a dict of whatever it reported.
+    want_filter(progress) -> True: also read the saved schedules on this visit, to learn the filter of the
+    target being shot (the progress messages carry exposure and gain but not the filter)."""
     try:
         ws = _WebSocket(ip, CONTROL_PORT, timeout=timeout)
     except ScheduleError:
@@ -168,6 +199,7 @@ def fetch_status(ip, listen=2.0, capture_listen=7.0, timeout=6.0):
         start = time.monotonic()
         deadline = start + timeout
         got_state = False
+        asked = answered = False              # the schedule read
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -207,6 +239,18 @@ def fetch_status(ip, listen=2.0, capture_listen=7.0, timeout=6.0):
                 elif cmd in PROGRESS_CMDS:
                     status["progress"] = merge_progress(status.get("progress"), decode_progress(data, cmd))
                     status["capturing"] = True
+                    if want_filter and not asked and want_filter(status["progress"]):
+                        asked = True
+                        ws.send_binary(build_packet(MODULE_SHOOTING_SCHEDULE, CMD_GET_ALL_SHOOTING_SCHEDULE))
+                        deadline = time.monotonic() + 3
+                    elif got_state and (answered or not asked):
+                        deadline = min(deadline, time.monotonic() + 0.3)
+                elif cmd == CMD_GET_ALL_SHOOTING_SCHEDULE and asked:
+                    answered = True
+                    res = decode_all_schedules(data)
+                    if res["code"] == 0:
+                        status["progress"]["filter"] = running_filter(res["schedules"],
+                                                                      status["progress"].get("target"))
                     if got_state:
                         deadline = min(deadline, time.monotonic() + 0.3)
             except ValueError:

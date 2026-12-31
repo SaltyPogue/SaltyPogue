@@ -1,4 +1,4 @@
-DEEP SKY DWARF  2.46
+DEEP SKY DWARF  2.47
 ===================
 by SaltyPogue  -  Copyright (c) 2026 SaltyPogue. All rights reserved.
 
@@ -154,8 +154,11 @@ LIVE SCREEN (laid out like the DWARFLAB app)
     30 s) the ring shows how far the whole shoot is instead.
     The pictures are in the camera_pictures folder (dwarf3.png, mini.png).
   * Under the picture: the shoot's exposure, gain and filter on the left
-    (known when this app started the shoot); temperature, battery,
-    storage and the time on the right, each with a small icon.
+    next to the target name; temperature, battery, storage and the time
+    on the right, each with a small icon. In Watch Only the exposure and
+    gain are what the telescope says it is using. It doesn't report the
+    filter, so that comes from the schedule it is running and is left out
+    for a shoot started by hand in the phone app.
   * The buttons on the picture fade back when the mouse hasn't moved for
     a few seconds, so they don't hide the sky; move the mouse and they
     come straight back.

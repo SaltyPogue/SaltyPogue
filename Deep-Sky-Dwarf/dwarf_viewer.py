@@ -64,7 +64,7 @@ from dwarf_control import ControlError as dc_errors
 from dwarf_control import get_log as dc_log
 
 APP_NAME = "Deep Sky Dwarf"
-APP_VERSION = "2.46"
+APP_VERSION = "2.47"
 SITE_URL = "https://www.saltypogue.com"
 COPYRIGHT = "Copyright \u00a9 2026 SaltyPogue. All rights reserved."
 SETTINGS_FOLDER = "DWARF Live Viewer"   # kept from v1.0/1.1 so saved telescopes carry over
@@ -553,14 +553,26 @@ class StatusPoller(threading.Thread):
         super().__init__(daemon=True)
         self.ip, self.events = ip, events
         self._halt = threading.Event()
+        self._filter_key, self._filter_tries = None, 0
 
     def stop(self):
         self._halt.set()
 
+    def _want_filter(self, progress):
+        """Read the schedules for the filter once per target; a few tries, as the telescope may not have
+        marked the target as running yet (or the shoot isn't from a schedule at all)."""
+        key = dst.shoot_key(progress)
+        if key != self._filter_key:
+            self._filter_key, self._filter_tries = key, 0
+        self._filter_tries += 1
+        return self._filter_tries <= 3
+
     def run(self):
         while not self._halt.is_set():
             try:
-                result = dst.fetch_status(self.ip)
+                result = dst.fetch_status(self.ip, want_filter=self._want_filter)
+                if (result.get("progress") or {}).get("filter"):
+                    self._filter_tries = 3        # known: no need to ask again for this target
             except ds.ScheduleError as e:
                 result = e
             except Exception as e:
@@ -2173,6 +2185,22 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI, DownloadUI, ProcessUI):
         except Exception:
             return fallback
 
+    def _reported_settings(self, p):
+        """Exposure, gain and filter of a shoot started elsewhere (phone app or a schedule). Exposure and gain
+        are what the telescope says it is using, not what was planned; anything it doesn't send is left out."""
+        p, parts = p or {}, []
+        if p.get("exp_index") is not None:
+            tables = dc.PHOTO_EXPOSURES + dc.EXPOSURES + dc.EXPOSURES_MINI_EXTRA + list(
+                dc.exposures_for(dc.model_key(self.cameras.get(self.current_ip))))
+            name = {i: n for n, i in tables}.get(p["exp_index"])
+            if name:
+                parts.append(f"\u23f1 {name} s")
+        if p.get("gain") is not None:
+            parts.append(f"\u2600 {p['gain']}")
+        if p.get("filter"):
+            parts.append(p["filter"])
+        return parts
+
     def _render_status_bar(self):
         sb = getattr(self, "_sbar", None)
         if not sb or not getattr(self, "_video_area", None):
@@ -2182,14 +2210,14 @@ class App(ControlUI, HorizonUI, LiveControlsUI, DarksUI, DownloadUI, ProcessUI):
         d = entry.get("data") or {}
         st = self._telescope_state()
         green, yellow, red = "#43e5c6", "#f2c14e", "#ff5c5c"
-        # left: settings of the shoot (known when this app started it)
+        # left: settings of the shoot (from this app if it started it, else as the telescope reports them)
         shoot = st.get("shoot") if self.in_control(self.current_ip) and st.get("capturing") else None
         if shoot:
             parts = [f"\u23f1 {shoot['exposure']} s", f"\u2600 {shoot.get('gain', '--')}"]
             if shoot.get("filter"):
                 parts.append(shoot["filter"])
         else:
-            parts = []
+            parts = self._reported_settings(st.get("progress")) if st.get("capturing") else []
         target = (st.get("progress") or {}).get("target") or st.get("tracking_target") if st.get("capturing") else ""
         cv.itemconfigure(sb["settings"], text="    ".join(parts + ([target.strip()] if target else [])))
         # right side
